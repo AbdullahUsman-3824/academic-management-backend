@@ -1,6 +1,5 @@
 import {
   Injectable,
-  Logger,
   BadRequestException,
   NotFoundException,
   ConflictException,
@@ -11,6 +10,7 @@ import { EnrollmentsService } from '../../coursesManagement/enrollments/services
 import { Prisma } from '../../../generated/prisma/client';
 import {
   ACADEMIC_SESSION_STATUS,
+  ALLOCATION_STATUS,
   BATCH_STATUS,
   STUDENT_RECORD_STATUS,
 } from '../../../common/constants/status.constants';
@@ -27,8 +27,6 @@ export interface CreateStudentAcademicRecordDto {
 
 @Injectable()
 export class StudentAcademicRecordService {
-  private readonly logger = new Logger(StudentAcademicRecordService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly sectionService: SectionService,
@@ -152,48 +150,21 @@ export class StudentAcademicRecordService {
         },
       });
 
-      // ── AUTO-ENROLL in batch courses ──────────
-      const enrollmentResult: {
-        created: Array<{
-          courseId: string;
-          courseCode: string;
-          courseName: string;
-          creditHours: number;
-        }>;
-        skipped: number;
-        errors: Array<{ courseId: string; error: string }>;
-      } = {
-        created: [],
-        skipped: 0,
-        errors: [],
-      };
-
-      try {
-        this.logger.log(
-          `[AUTO-ENROLL] Starting for student ${studentId}, batch ${batchId}, semester ${semesterNumber}`,
+      const allocations = await client.courseAllocation.findMany({
+        where: {
+          sectionId: record.sectionId,
+          academicSessionId: record.academicSessionId,
+          status: ALLOCATION_STATUS.ACTIVE,
+          batchCourseAssignment: { semesterId: record.semesterId },
+        },
+        select: { id: true },
+      });
+      const enrollmentSummary =
+        await this.enrollmentsService.createEnrollments(
+          [record.id],
+          allocations.map((allocation) => allocation.id),
+          client,
         );
-        // enrollmentResult =
-        //   await this.enrollmentsService.autoEnrollInBatchCourses(
-        //     record.id,
-        //     batchId,
-        //     semesterNumber,
-        //     client,
-        //   );
-        this.logger.log(
-          `[AUTO-ENROLL] Complete: ${enrollmentResult.created.length} courses enrolled, ${enrollmentResult.skipped} skipped, ${enrollmentResult.errors.length} errors`,
-        );
-      } catch (enrollError: unknown) {
-        const message =
-          enrollError instanceof Error
-            ? enrollError.message
-            : String(enrollError);
-        this.logger.error('[AUTO-ENROLL] Failed:', message);
-        // Don't fail the student creation if enrollment fails
-        enrollmentResult.errors.push({
-          courseId: 'SYSTEM',
-          error: message,
-        });
-      }
 
       return {
         message: 'Student academic record created successfully',
@@ -209,10 +180,15 @@ export class StudentAcademicRecordService {
           sectionReason: suggested.reason,
         },
         enrollment: {
-          coursesEnrolled: enrollmentResult.created.length,
-          coursesSkipped: enrollmentResult.skipped,
-          errors: enrollmentResult.errors,
-          details: enrollmentResult.created,
+          coursesEnrolled: enrollmentSummary.created,
+          coursesSkipped:
+            enrollmentSummary.alreadyExisting +
+            enrollmentSummary.skippedCreditLimit.length,
+          errors: [],
+          details: [],
+          totalCombinations: enrollmentSummary.totalCombinations,
+          alreadyExisting: enrollmentSummary.alreadyExisting,
+          skippedCreditLimit: enrollmentSummary.skippedCreditLimit,
         },
       };
     } catch (e) {

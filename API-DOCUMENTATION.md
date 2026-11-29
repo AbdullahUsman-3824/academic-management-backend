@@ -16,7 +16,7 @@ This documentation covers all API endpoints developed after October 12, 2026, in
 4. [Course Management APIs](#course-management-apis)
 5. [Faculty APIs](#faculty-apis)
 6. [Student APIs](#student-apis)
-7. [Enrollment APIs](#enrollment-apis)
+7. [Enrollment APIs](docs/CourseEnrollmentApis.md)
 8. [Allocation APIs](#allocation-apis)
 9. [Assessment APIs](#assessment-apis)
 10. [Database Schema](#database-schema)
@@ -678,200 +678,7 @@ DELETE /api/allocations/:id
 
 ## Enrollment APIs
 
-Enrollments link students to courses via allocations.
-
-### Create Enrollment
-
-```http
-POST /api/enrollments
-Authorization: Bearer <token>
-Content-Type: application/json
-
-{
-  "studentAcademicRecordId": "uuid",
-  "courseId": "uuid",
-  "allocationId": "uuid"
-}
-```
-
-### Bulk Enroll Students
-
-Bulk enrollment is all-or-nothing: a failed course rolls back the full request.
-For `isExtra: true`, include one `allocationIds` value per `courseIds` entry,
-in the same order. For regular enrollments, active allocations are resolved from
-the student's section, semester, and session.
-
-```http
-POST /api/enrollments/bulk
-Content-Type: application/json
-
-{
-  "studentAcademicRecordId": "uuid",
-  "courseIds": ["uuid1", "uuid2", "uuid3"],
-  "isExtra": false
-}
-```
-
-### Finalize Course Registration
-
-Finalization requires the student's active course load to meet the semester's
-minimum credit hours. Once finalized, additional enrollments and drops are
-rejected.
-
-```http
-POST /api/enrollments/records/:studentAcademicRecordId/finalize
-```
-
-### Bulk Re-Enroll (Auto-enrollment for next semester)
-
-```http
-POST /api/enrollments/bulk-re-enroll
-Content-Type: application/json
-
-{
-  "batchId": "uuid",           // Optional: specific batch
-  "academicSessionId": "uuid", // Optional: specific session
-  "dryRun": false              // true for preview
-}
-```
-
-**Response**:
-
-```json
-{
-  "success": true,
-  "message": "Bulk re-enrollment completed",
-  "data": {
-    "processed": 120,
-    "enrolled": 115,
-    "skipped": 5,
-    "errors": []
-  }
-}
-```
-
-### List Enrollments
-
-```http
-GET /api/enrollments?studentId=uuid&status=enrolled&academicSessionId=uuid&page=1&limit=10
-```
-
-**Query Parameters**:
-
-- `studentId`: Filter by student
-- `studentAcademicRecordId`: Filter by academic record
-- `status`: enrolled | dropped | completed | failed | reappear
-- `academicSessionId`: Filter by a specific academic session; defaults to the active session
-- `allSessions=true`: Include enrollments from all academic sessions
-- `page`, `limit`: Pagination
-
-**Response**:
-
-```json
-{
-  "success": true,
-  "data": [
-    {
-      "id": "uuid",
-      "status": "ENROLLED",
-      "enrolledAt": "2026-10-15T10:00:00Z",
-      "allocation": {
-        "id": "uuid",
-        "course": {
-          "code": "LAW101",
-          "name": "Introduction to Law",
-          "credits": 4
-        },
-        "faculty": {
-          "firstName": "John",
-          "lastName": "Doe"
-        },
-        "section": {
-          "name": "Section A"
-        }
-      },
-      "studentAcademicRecord": {
-        "student": {
-          "firstName": "Jane",
-          "lastName": "Smith",
-          "rollNumber": "2026001"
-        }
-      }
-    }
-  ],
-  "pagination": {
-    "total": 8,
-    "page": 1,
-    "limit": 10
-  }
-}
-```
-
-### Get Enrollment Details
-
-```http
-GET /api/enrollments/:id
-```
-
-### Get Student Enrollments
-
-```http
-GET /api/enrollments/student/:studentId?academicSessionId=uuid
-```
-
-### Get Available Allocations for Course
-
-```http
-GET /api/enrollments/available-allocations/:courseId
-```
-
-Returns allocations where students can still enroll.
-
-### Get Enrollment Stats
-
-```http
-GET /api/enrollments/stats/:studentAcademicRecordId
-```
-
-**Response**:
-
-```json
-{
-  "success": true,
-  "data": {
-    "totalEnrolled": 8,
-    "totalCredits": 32,
-    "byStatus": {
-      "ENROLLED": 8,
-      "DROPPED": 0,
-      "COMPLETED": 0
-    }
-  }
-}
-```
-
-### Update Enrollment Status
-
-```http
-PATCH /api/enrollments/:id/status
-Content-Type: application/json
-
-{
-  "status": "DROPPED" | "COMPLETED"
-}
-```
-
-### Drop Enrollment
-
-```http
-PATCH /api/enrollments/:id/drop
-```
-
-### Delete Enrollment
-
-```http
-DELETE /api/enrollments/:id
-```
+> See [docs/CourseEnrollmentApis.md](docs/CourseEnrollmentApis.md) for the full enrollment API reference.
 
 ---
 
@@ -1774,9 +1581,13 @@ POST /api/allocations/bulk
   ]
 }
 
-# 3. Auto-enroll students
-POST /api/enrollments/bulk-re-enroll
-{ "batchId": "<batch_id>", "academicSessionId": "<session_id>" }
+# 3. Synchronize enrollments for a section and semester (admin)
+POST /api/course-enrollments/sync
+{
+  "academicSessionId": "<session_id>",
+  "sectionId": "<section_id>",
+  "semesterNumber": 1
+}
 ```
 
 ### Use Case 3: Faculty Enters Marks

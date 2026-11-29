@@ -17,6 +17,8 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { StudentsService } from '../services/students.service';
+import { EnrollmentsService } from '../../../coursesManagement/enrollments/services/enrollments.service';
+import { StudentCourseEnrollmentsQueryDto } from '../../../coursesManagement/enrollments/dto/course-enrollment-query.dto';
 import { CreateStudentDto } from '../dto/create-student.dto';
 import { UpdateStudentDto } from '../dto/update-student.dto';
 import { UpdateStudentStatusDto } from '../dto/update-student-status.dto';
@@ -29,7 +31,10 @@ import { CurrentUser } from '../../../../common/decorators/current-user.decorato
 @Controller('students')
 @UseGuards(JwtAuthGuard)
 export class StudentsController {
-  constructor(private readonly studentsService: StudentsService) {}
+  constructor(
+    private readonly studentsService: StudentsService,
+    private readonly enrollmentsService: EnrollmentsService,
+  ) {}
 
   // ═══════════════════════════════════════════════════════════════════════════
   //  ADMIN / STAFF ROUTES
@@ -199,5 +204,17 @@ export class StudentsController {
       message: 'Student status updated successfully',
       data,
     };
+  }
+
+  @Get(':studentId/course-enrollments')
+  async getCourseEnrollments(
+    @Param('studentId', ParseUUIDPipe) studentId: string,
+    @Query() query: StudentCourseEnrollmentsQueryDto,
+  ) {
+    const result = await this.enrollmentsService.getStudentCourseEnrollments(
+      studentId,
+      query,
+    );
+    return { success: true, ...result };
   }
 }

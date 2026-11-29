@@ -48,9 +48,11 @@ lerna-debug.log*
 .idea/
 *.iwu
 *.iws
-.agents/*
-.claude/*
-.windsurf/*
+.agents/
+.claude/
+.windsurf/
+.github/
+graphify-out/
 
 # Visual Studio Code
 .vscode/*

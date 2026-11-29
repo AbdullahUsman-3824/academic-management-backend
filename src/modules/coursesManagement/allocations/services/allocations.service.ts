@@ -6,10 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../../database/prisma.service';
-import {
-  Prisma,
-  StudentAcademicRecordStatus,
-} from '../../../../generated/prisma/client';
+import { Prisma, StudentAcademicRecordStatus } from '../../../../generated/prisma/client';
 import {
   ACADEMIC_SESSION_STATUS,
   ALLOCATION_STATUS,
@@ -17,6 +14,7 @@ import {
   COURSE_STATUS,
   ENROLLMENT_STATUS,
 } from '../../../../common/constants/status.constants';
+import { EnrollmentsService } from '../../enrollments/services/enrollments.service';
 import {
   BulkAllocationDto,
   CreateAllocationDto,
@@ -26,20 +24,16 @@ import {
 
 type TransactionClient = Prisma.TransactionClient;
 
-type EnrollmentSummary = {
-  enrolled: number;
-  reactivated: number;
-  skippedAlreadyEnrolled: number;
-  skippedCreditLimit: string[];
-};
-
 @Injectable()
 export class AllocationsService {
   private readonly logger = new Logger(AllocationsService.name);
   private readonly maxAllocationsPerFaculty: number;
   private readonly facultyStatusActive = 'active';
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly enrollmentsService: EnrollmentsService,
+  ) {
     const configured = process.env.MAX_ALLOCATIONS_PER_FACULTY_PER_SESSION;
     const parsed = configured === undefined ? Number.NaN : Number(configured);
     this.maxAllocationsPerFaculty =
@@ -370,191 +364,6 @@ export class AllocationsService {
     };
   }
 
-  private async syncEnrollmentsForAllocation(
-    tx: TransactionClient,
-    allocation: { id: string; updatedAt: Date | null },
-    assignment: {
-      semesterId: string;
-      semester: { maxCredits: number | null };
-      course: { creditHours: number };
-    },
-    sessionId: string,
-    sectionId: string,
-    creditLoad: Map<string, number>,
-    allocationPreviousUpdatedAt?: Date | null,
-  ): Promise<EnrollmentSummary> {
-    const eligibleRecords = await tx.studentAcademicRecord.findMany({
-      where: {
-        sectionId,
-        semesterId: assignment.semesterId,
-        academicSessionId: sessionId,
-        courseRegistrationFinalizedAt: null,
-        status: {
-          notIn: [
-            StudentAcademicRecordStatus.SUSPENDED,
-            StudentAcademicRecordStatus.DROPPED_OUT,
-            StudentAcademicRecordStatus.GRADUATED,
-          ],
-        },
-      },
-      select: {
-        id: true,
-        student: { select: { stdRegNumber: true } },
-      },
-    });
-    if (eligibleRecords.length === 0) {
-      return {
-        enrolled: 0,
-        reactivated: 0,
-        skippedAlreadyEnrolled: 0,
-        skippedCreditLimit: [],
-      };
-    }
-
-    const recordIds = eligibleRecords.map((record) => record.id);
-    const [existing, loads] = await Promise.all([
-      tx.courseEnrollment.findMany({
-        where: {
-          allocationId: allocation.id,
-          studentAcademicRecordId: { in: recordIds },
-        },
-        select: {
-          studentAcademicRecordId: true,
-          status: true,
-          droppedAt: true,
-        },
-      }),
-      // Mirrors getCurrentCreditLoad: count every non-dropped enrollment and
-      // sum the allocation course's credit hours for all eligible records once.
-      tx.courseEnrollment.findMany({
-        where: {
-          studentAcademicRecordId: { in: recordIds },
-          status: { not: ENROLLMENT_STATUS.DROPPED },
-        },
-        select: {
-          studentAcademicRecordId: true,
-          allocation: {
-            select: {
-              batchCourseAssignment: {
-                select: { course: { select: { creditHours: true } } },
-              },
-            },
-          },
-        },
-      }),
-    ]);
-
-    for (const load of loads) {
-      const current = creditLoad.get(load.studentAcademicRecordId) ?? 0;
-      creditLoad.set(
-        load.studentAcademicRecordId,
-        current + (load.allocation.batchCourseAssignment.course.creditHours || 0),
-      );
-    }
-    for (const record of eligibleRecords) {
-      if (!creditLoad.has(record.id)) creditLoad.set(record.id, 0);
-    }
-
-    const existingByRecord = new Map(
-      existing.map((row) => [row.studentAcademicRecordId, row]),
-    );
-    let skippedAlreadyEnrolled = 0;
-    let enrolled = 0;
-    let reactivated = 0;
-    const skippedCreditLimit: string[] = [];
-    const missingIds: string[] = [];
-    const rowsToReactivate: Array<{ studentAcademicRecordId: string }> = [];
-
-    for (const record of eligibleRecords) {
-      const existingRow = existingByRecord.get(record.id);
-      if (existingRow) {
-        if (existingRow.status !== ENROLLMENT_STATUS.DROPPED) {
-          skippedAlreadyEnrolled++;
-          continue;
-        }
-        if (
-          existingRow.droppedAt &&
-          allocationPreviousUpdatedAt
-        ) {
-          const difference = Math.abs(
-            existingRow.droppedAt.getTime() -
-              allocationPreviousUpdatedAt.getTime(),
-          );
-          // Reactivation only reverses an allocation removal, not a student's own drop.
-          if (difference <= 60_000) {
-            rowsToReactivate.push({
-              studentAcademicRecordId: record.id,
-            });
-          }
-        }
-        continue;
-      }
-      missingIds.push(record.id);
-    }
-
-    if (rowsToReactivate.length > 0) {
-      await tx.courseEnrollment.updateMany({
-        where: {
-          allocationId: allocation.id,
-          studentAcademicRecordId: { in: rowsToReactivate.map((row) => row.studentAcademicRecordId) },
-          status: ENROLLMENT_STATUS.DROPPED,
-        },
-        data: {
-          status: ENROLLMENT_STATUS.ENROLLED,
-          droppedAt: null,
-        },
-      });
-      reactivated = rowsToReactivate.length;
-      for (const row of rowsToReactivate) {
-        creditLoad.set(
-          row.studentAcademicRecordId,
-          (creditLoad.get(row.studentAcademicRecordId) ?? 0) +
-            assignment.course.creditHours,
-        );
-      }
-    }
-
-    const createRows: Array<{
-      studentAcademicRecordId: string;
-      allocationId: string;
-      status: typeof ENROLLMENT_STATUS.ENROLLED;
-      isExtra: false;
-    }> = [];
-    for (const recordId of missingIds) {
-      const record = eligibleRecords.find((item) => item.id === recordId)!;
-      const currentCredits = creditLoad.get(recordId) ?? 0;
-      if (
-        assignment.semester.maxCredits !== null &&
-        currentCredits + assignment.course.creditHours >
-          assignment.semester.maxCredits
-      ) {
-        skippedCreditLimit.push(record.student.stdRegNumber);
-        continue;
-      }
-      createRows.push({
-        studentAcademicRecordId: recordId,
-        allocationId: allocation.id,
-        status: ENROLLMENT_STATUS.ENROLLED,
-        isExtra: false,
-      });
-      creditLoad.set(recordId, currentCredits + assignment.course.creditHours);
-    }
-    if (createRows.length > 0) {
-      await tx.courseEnrollment.createMany({
-        data: createRows,
-        skipDuplicates: true,
-      });
-      enrolled = createRows.length;
-    }
-
-    return {
-      enrolled,
-      reactivated,
-      skippedAlreadyEnrolled,
-      skippedCreditLimit,
-    };
-  }
-
   private async createWithinTx(
     tx: TransactionClient,
     context: {
@@ -576,7 +385,6 @@ export class AllocationsService {
         lastName: string | null;
         status: string;
       };
-      creditLoad: Map<string, number>;
     },
     assignment: {
       id: string;
@@ -635,7 +443,7 @@ export class AllocationsService {
           type: 'REGULAR',
         },
       },
-      select: { id: true, status: true, facultyId: true, updatedAt: true },
+      select: { id: true, status: true },
     });
     if (existing?.status === ALLOCATION_STATUS.ACTIVE) {
       throw new ConflictException(
@@ -645,22 +453,19 @@ export class AllocationsService {
 
     let allocation: {
       id: string;
-      updatedAt: Date | null;
       status: string;
     };
     let reactivated = false;
     if (existing) {
-      const previousUpdatedAt = existing.updatedAt;
       allocation = await tx.courseAllocation.update({
         where: { id: existing.id },
         data: {
           status: ALLOCATION_STATUS.ACTIVE,
           facultyId: context.faculty.id,
         },
-        select: { id: true, updatedAt: true, status: true },
+        select: { id: true, status: true },
       });
       reactivated = true;
-      allocation.updatedAt = previousUpdatedAt;
     } else {
       try {
         allocation = await tx.courseAllocation.create({
@@ -672,7 +477,7 @@ export class AllocationsService {
             type: 'REGULAR',
             status: ALLOCATION_STATUS.ACTIVE,
           },
-          select: { id: true, updatedAt: true, status: true },
+          select: { id: true, status: true },
         });
       } catch (error: unknown) {
         const prismaError = error as { code?: string };
@@ -685,15 +490,33 @@ export class AllocationsService {
       }
     }
 
-    const enrollment = await this.syncEnrollmentsForAllocation(
+    const records = await tx.studentAcademicRecord.findMany({
+      where: {
+        sectionId: context.section.id,
+        semesterId: assignment.semesterId,
+        academicSessionId: context.session.id,
+        courseRegistrationFinalizedAt: null,
+        status: {
+          notIn: [
+            StudentAcademicRecordStatus.SUSPENDED,
+            StudentAcademicRecordStatus.DROPPED_OUT,
+            StudentAcademicRecordStatus.GRADUATED,
+          ],
+        },
+      },
+      select: { id: true },
+    });
+    const enrollmentSummary = await this.enrollmentsService.createEnrollments(
+      records.map((record) => record.id),
+      [allocation.id],
       tx,
-      allocation,
-      assignment,
-      context.session.id,
-      context.section.id,
-      context.creditLoad,
-      reactivated ? allocation.updatedAt : null,
     );
+    const enrollment = {
+      ...enrollmentSummary,
+      enrolled: enrollmentSummary.created,
+      reactivated: 0,
+      skippedAlreadyEnrolled: enrollmentSummary.alreadyExisting,
+    };
 
     return {
       id: allocation.id,
@@ -756,16 +579,7 @@ export class AllocationsService {
 
     const run = async (client: TransactionClient) => {
       const session = await this.getActiveSessionOrThrow(client);
-      return this.createWithinTx(
-        client,
-        {
-          session,
-          section,
-          faculty,
-          creditLoad: new Map<string, number>(),
-        },
-        assignment,
-      );
+      return this.createWithinTx(client, { session, section, faculty }, assignment);
     };
     if (tx) return run(tx);
     return this.prisma.$transaction(run, this.getTransactionOptions());
@@ -861,7 +675,6 @@ export class AllocationsService {
         );
       }
 
-      const creditLoad = new Map<string, number>();
       const allocations: Awaited<
         ReturnType<AllocationsService['createWithinTx']>
       >[] = [];
@@ -870,7 +683,7 @@ export class AllocationsService {
           allocations.push(
             await this.createWithinTx(
               tx,
-              { session, section, faculty, creditLoad },
+              { session, section, faculty },
               assignment,
             ),
           );

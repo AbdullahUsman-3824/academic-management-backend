@@ -5,145 +5,97 @@ import {
   Body,
   Patch,
   Param,
-  Delete,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { EnrollmentsService } from '../services/enrollments.service';
 import {
-  CreateEnrollmentDto,
-  UpdateEnrollmentStatusDto,
-  BulkEnrollDto,
-} from '../dto/enrollment.dto';
-import { GetEnrollmentsQueryDto } from '../dto/get-enrollments-query.dto';
+  AvailableAllocationsQueryDto,
+  DropEnrollmentDto,
+  ManualEnrollmentDto,
+  SyncEnrollmentsDto,
+} from '../dto/enrollment-management.dto';
+import {
+  CourseEnrollmentListQueryDto,
+  EnrollmentRosterQueryDto,
+} from '../dto/course-enrollment-query.dto';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
-// TODO: Implement PermissionsGuard and Permissions decorator
-// import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
-// import { Permissions } from '../../../../common/decorators/permissions.decorator';
+import { AdminGuard } from '../../../../common/guards/admin.guard';
 
-@Controller('enrollments')
-@UseGuards(JwtAuthGuard) // TODO: Add PermissionsGuard when implemented
-export class EnrollmentsController {
+@Controller('course-enrollments')
+@UseGuards(JwtAuthGuard)
+export class CourseEnrollmentsController {
   constructor(private readonly enrollmentsService: EnrollmentsService) {}
 
-  @Post()
-  // @Permissions('enrollments:create')
-  async create(@Body() createEnrollmentDto: CreateEnrollmentDto) {
-    const data = await this.enrollmentsService.create(createEnrollmentDto);
+  @Post('extra')
+  @UseGuards(AdminGuard)
+  async createExtraEnrollment(@Body() dto: ManualEnrollmentDto) {
+    const data = await this.enrollmentsService.createExtraEnrollment(dto);
     return { success: true, data };
   }
 
-  @Post('bulk')
-  // @Permissions('enrollments:create')
-  async bulkEnroll(@Body() bulkEnrollDto: BulkEnrollDto) {
-    const data = await this.enrollmentsService.bulkEnroll(bulkEnrollDto);
+  @Post('reappear')
+  @UseGuards(AdminGuard)
+  async createReappearEnrollment(@Body() dto: ManualEnrollmentDto) {
+    const data = await this.enrollmentsService.createReappearEnrollment(dto);
     return { success: true, data };
   }
 
-  @Post('bulk-re-enroll')
-  // @Permissions('enrollments:create')
-   bulkReEnroll(
-    @Body()
-    body: {
-      batchId?: string;
-      academicSessionId?: string;
-      dryRun?: boolean;
-    },
-  ) {
-    // const data = await this.enrollmentsService.bulkReEnrollStudents(body);
-    return {
-      success: true,
-      message: body.dryRun
-        ? 'Bulk re-enrollment preview completed'
-        : 'Bulk re-enrollment completed',
-      // data,
-    };
+  @Post('sync')
+  @UseGuards(AdminGuard)
+  async synchronizeEnrollments(@Body() dto: SyncEnrollmentsDto) {
+    const data = await this.enrollmentsService.synchronizeEnrollments(dto);
+    return { success: true, data };
   }
 
   @Get()
-  // @Permissions('enrollments:read')
-  async findAll(@Query() query: GetEnrollmentsQueryDto) {
-    const result = await this.enrollmentsService.findAll(query);
-    return {
-      success: true,
-      data: result.data,
-      pagination: result.pagination,
-    };
+  async listCourseEnrollments(@Query() query: CourseEnrollmentListQueryDto) {
+    const result = await this.enrollmentsService.listCourseEnrollments(query);
+    return { success: true, ...result };
   }
 
-  @Get('available-allocations/:courseId')
-  // @Permissions('enrollments:read')
-  async getAvailableAllocations(@Param('courseId') courseId: string) {
-    const data =
-      await this.enrollmentsService.getAvailableAllocations(courseId);
-    return { success: true, data };
-  }
-
-  @Get('student/:studentId')
-  // @Permissions('enrollments:read')
-  async findByStudent(
-    @Param('studentId') studentId: string,
-    @Query('academicSessionId') academicSessionId?: string,
+  @Get('available-allocations/:recordId')
+  async getAvailableAllocationsForRecord(
+    @Param('recordId', ParseUUIDPipe) recordId: string,
+    @Query() query: AvailableAllocationsQueryDto,
   ) {
-    const data = await this.enrollmentsService.findByStudent(
-      studentId,
-      academicSessionId,
-    );
-    return { success: true, data };
+    const result =
+      await this.enrollmentsService.getAvailableAllocationsForRecord(
+        recordId,
+        query,
+      );
+    return { success: true, ...result };
   }
 
-  @Get('stats/:studentAcademicRecordId')
-  // @Permissions('enrollments:read')
-  async getStats(
-    @Param('studentAcademicRecordId') studentAcademicRecordId: string,
+  @Get(':allocationId/students')
+  async getAllocationStudents(
+    @Param('allocationId', ParseUUIDPipe) allocationId: string,
+    @Query() query: EnrollmentRosterQueryDto,
   ) {
-    const data = await this.enrollmentsService.getEnrollmentStats(
-      studentAcademicRecordId,
+    const result = await this.enrollmentsService.listAllocationStudents(
+      allocationId,
+      query,
     );
-    return { success: true, data };
-  }
-
-  @Post('records/:studentAcademicRecordId/finalize')
-  async finalizeRegistration(
-    @Param('studentAcademicRecordId') studentAcademicRecordId: string,
-  ) {
-    const data = await this.enrollmentsService.finalizeRegistration(
-      studentAcademicRecordId,
-    );
-    return { success: true, data };
+    return { success: true, ...result };
   }
 
   @Get(':id')
-  // @Permissions('enrollments:read')
-  async findOne(@Param('id') id: string) {
+  async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.enrollmentsService.findOne(id);
     return { success: true, data };
   }
 
-  @Patch(':id/status')
-  // @Permissions('enrollments:update')
-  async updateStatus(
-    @Param('id') id: string,
-    @Body() updateStatusDto: UpdateEnrollmentStatusDto,
-  ) {
-    const data = await this.enrollmentsService.updateStatus(
-      id,
-      updateStatusDto,
-    );
-    return { success: true, data };
-  }
-
   @Patch(':id/drop')
-  // @Permissions('enrollments:update')
-  async drop(@Param('id') id: string) {
-    const data = await this.enrollmentsService.drop(id);
-    return { success: true, data };
-  }
-
-  @Delete(':id')
-  // @Permissions('enrollments:delete')
-  async remove(@Param('id') id: string) {
-    const data = await this.enrollmentsService.remove(id);
+  @UseGuards(AdminGuard)
+  async dropEnrollment(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: DropEnrollmentDto,
+  ) {
+    const data = await this.enrollmentsService.dropCourseEnrollment(
+      id,
+      dto.reason,
+    );
     return { success: true, data };
   }
 }

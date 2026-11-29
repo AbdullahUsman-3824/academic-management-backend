@@ -5,9 +5,10 @@ import { StudentsService } from './services/students.service';
 import { DatabaseModule } from '../../../database/database.module';
 import { UserModule } from '../../user/user.module';
 import { AcademicModule } from '../../academic/academic.module';
+import { EnrollmentsModule } from '../../coursesManagement/enrollments/enrollments.module';
 
 @Module({
-  imports: [DatabaseModule, UserModule, AcademicModule],
+  imports: [DatabaseModule, UserModule, AcademicModule, EnrollmentsModule],
   controllers: [StudentsController],
   providers: [StudentsService],
   exports: [StudentsService],
