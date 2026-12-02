@@ -15,7 +15,7 @@ export class AcademicProgressionController {
     private readonly progressionService: AcademicProgressionService,
   ) {}
 
-  // GET /academics/progression/preview?academicSessionId=uuid (optional)
+  // Preview Academic Progression
   @Get('preview')
   getPreview(
     @Query('academicSessionId', new ParseUUIDPipe({ optional: true }))
@@ -24,7 +24,7 @@ export class AcademicProgressionController {
     return this.progressionService.getPreview(academicSessionId);
   }
 
-  // POST /academics/progression/implement
+  // Implement Academic Progression
   @Post('implement')
   implement(@Body() dto: ImplementProgressionDto) {
     return this.progressionService.implement(dto);

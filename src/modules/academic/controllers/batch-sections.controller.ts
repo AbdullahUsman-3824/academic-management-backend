@@ -19,7 +19,7 @@ import {
 export class SectionController {
   constructor(private readonly sectionService: SectionService) {}
 
-  // POST /academics/batches/:batchId/sections
+  // Create Section
   @Post()
   create(
     @Body() dto: CreateSectionDto,
@@ -28,13 +28,13 @@ export class SectionController {
     return this.sectionService.createSection(dto, batchId);
   }
 
-  // GET /academics/batches/:batchId/sections
+  // Get All Sections
   @Get()
   findAll(@Param('batchId', ParseUUIDPipe) batchId: string) {
     return this.sectionService.listSections(batchId);
   }
 
-  // PATCH /academics/batches/:batchId/sections/:sectionId
+  // Update Section
   @Patch(':sectionId')
   update(
     @Param('batchId', ParseUUIDPipe) batchId: string,
@@ -44,7 +44,7 @@ export class SectionController {
     return this.sectionService.updateSection(batchId, sectionId, dto);
   }
 
-  // DELETE /academics/batches/:batchId/sections/:sectionId
+  // Delete Section
   @Delete(':sectionId')
   deleteSection(
     @Param('batchId', ParseUUIDPipe) batchId: string,
@@ -53,7 +53,7 @@ export class SectionController {
     return this.sectionService.deleteSection(batchId, sectionId);
   }
 
-  // POST /academics/batches/:batchId/sections/move-students
+  // Move Students Between Sections
   @Post('move-students')
   moveStudents(
     @Param('batchId', ParseUUIDPipe) batchId: string,

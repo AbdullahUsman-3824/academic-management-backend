@@ -17,11 +17,13 @@ import { BatchCurriculumService } from './batch-curriculum.service';
 export class BatchCurriculumController {
   constructor(private readonly service: BatchCurriculumService) {}
 
+  // Get Batch Curriculum
   @Get(':batchId/curriculum')
   getCurriculum(@Param('batchId', ParseUUIDPipe) batchId: string) {
     return this.service.getCurriculum(batchId);
   }
 
+  // Get Curriculum Copy Preview
   @Get(':targetBatchId/curriculum/copy-preview')
   getCopyPreview(
     @Param('targetBatchId', ParseUUIDPipe) targetBatchId: string,
@@ -30,6 +32,7 @@ export class BatchCurriculumController {
     return this.service.getCopyPreview(targetBatchId, query);
   }
 
+  // Save Batch Curriculum
   @Put(':batchId/curriculum')
   saveCurriculum(
     @Param('batchId', ParseUUIDPipe) batchId: string,

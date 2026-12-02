@@ -20,6 +20,7 @@ import type { SafeUser } from '../../common/types/user';
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
+  // Log In
   @Post('login')
   @HttpCode(HttpStatus.OK)
   async login(
@@ -42,6 +43,7 @@ export class AuthController {
     return { user };
   }
 
+  // Log Out
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard)
@@ -55,6 +57,7 @@ export class AuthController {
     return { message: 'Logged out' };
   }
 
+  // Get Current User
   @Get('me')
   @UseGuards(JwtAuthGuard)
   getMe(@CurrentUser() user: SafeUser) {

@@ -24,12 +24,28 @@ import type { SafeUser } from '../../../../common/types/user';
 export class FacultyController {
   constructor(private readonly facultyService: FacultyService) {}
 
+  // Create Faculty
+  @Post()
+  async create(@Body() createFacultyDto: CreateFacultyDto) {
+    const data = await this.facultyService.create(createFacultyDto);
+    return { success: true, data };
+  }
+
+  // Get All Faculty
+  @Get()
+  async findAll(@Query() query: QueryFacultyDto) {
+    const result = await this.facultyService.findAll(query);
+    return { success: true, ...result };
+  }
+
+  // Get My Faculty Profile
   @Get('me')
   async getMyProfile(@CurrentUser() user: SafeUser) {
     const data = await this.facultyService.findByUserId(user.id);
     return { success: true, data };
   }
 
+  // Get My Teaching Load
   @Get('me/teaching-load')
   async getMyTeachingLoad(
     @CurrentUser() user: SafeUser,
@@ -43,6 +59,7 @@ export class FacultyController {
     return { success: true, data };
   }
 
+  // Get My Allocation Details
   @Get('me/allocations/:allocationId')
   async getMyAllocationDetails(
     @CurrentUser() user: SafeUser,
@@ -56,6 +73,7 @@ export class FacultyController {
     return { success: true, data };
   }
 
+  // Get My Allocation Students
   @Get('me/allocations/:allocationId/students')
   async getMyAllocationStudents(
     @CurrentUser() user: SafeUser,
@@ -69,24 +87,14 @@ export class FacultyController {
     return { success: true, data };
   }
 
-  @Post()
-  async create(@Body() createFacultyDto: CreateFacultyDto) {
-    const data = await this.facultyService.create(createFacultyDto);
-    return { success: true, data };
-  }
-
-  @Get()
-  async findAll(@Query() query: QueryFacultyDto) {
-    const result = await this.facultyService.findAll(query);
-    return { success: true, ...result };
-  }
-
+  // Get Faculty By ID
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.facultyService.findOne(id);
     return { success: true, data };
   }
 
+  // Get Faculty Teaching Load
   @Get(':id/teaching-load')
   async getTeachingLoad(
     @Param('id', ParseUUIDPipe) id: string,
@@ -99,6 +107,7 @@ export class FacultyController {
     return { success: true, data };
   }
 
+  // Update Faculty
   @Patch(':id')
   async update(
     @Param('id', ParseUUIDPipe) id: string,
@@ -108,6 +117,7 @@ export class FacultyController {
     return { success: true, data };
   }
 
+  // Update Faculty Status
   @Patch(':id/status')
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
@@ -117,6 +127,7 @@ export class FacultyController {
     return { success: true, data };
   }
 
+  // Delete Faculty
   @Delete(':id')
   async remove(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.facultyService.remove(id);

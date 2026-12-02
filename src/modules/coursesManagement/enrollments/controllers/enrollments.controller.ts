@@ -27,7 +27,23 @@ import { AdminGuard } from '../../../../common/guards/admin.guard';
 export class CourseEnrollmentsController {
   constructor(private readonly enrollmentsService: EnrollmentsService) {}
 
-  // GET /course-enrollments?academicSessionId=...&sectionId=...
+  // Create Manual Enrollment
+  @Post()
+  @UseGuards(AdminGuard)
+  async createManualEnrollment(@Body() dto: ManualEnrollmentDto) {
+    const data = await this.enrollmentsService.createAdminEnrollment(dto);
+    return { success: true, data };
+  }
+
+  // Synchronize Enrollments
+  @Post('sync')
+  @UseGuards(AdminGuard)
+  async synchronizeEnrollments(@Body() dto: SyncEnrollmentsDto) {
+    const data = await this.enrollmentsService.synchronizeEnrollments(dto);
+    return { success: true, data };
+  }
+
+  // List Course Enrollments
   @Get()
   async listCourseEnrollments(@Query() query: CourseEnrollmentListQueryDto) {
     const result = await this.enrollmentsService.listCourseEnrollments(
@@ -37,7 +53,7 @@ export class CourseEnrollmentsController {
     return { success: true, ...result };
   }
 
-  // GET /course-enrollments/:allocationId/students?search=...&enrollmentType=...&page=...&limit=...
+  // Get Allocation Students
   @Get(':allocationId/students')
   async getAllocationStudents(
     @Param('allocationId', ParseUUIDPipe) allocationId: string,
@@ -50,30 +66,14 @@ export class CourseEnrollmentsController {
     return { success: true, ...result };
   }
 
-  // GET /course-enrollments/:id
+  // Get Enrollment By ID
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.enrollmentsService.findOne(id);
     return { success: true, data };
   }
 
-  // POST /course-enrollments
-  @Post()
-  @UseGuards(AdminGuard)
-  async createExtraEnrollment(@Body() dto: ManualEnrollmentDto) {
-    const data = await this.enrollmentsService.createAdminEnrollment(dto);
-    return { success: true, data };
-  }
-
-  // POST /course-enrollments/sync
-  @Post('sync')
-  @UseGuards(AdminGuard)
-  async synchronizeEnrollments(@Body() dto: SyncEnrollmentsDto) {
-    const data = await this.enrollmentsService.synchronizeEnrollments(dto);
-    return { success: true, data };
-  }
-
-  // PATCH /course-enrollments/:id/drop
+  // Drop Enrollment
   @Patch(':id/drop')
   @UseGuards(AdminGuard)
   async dropEnrollment(

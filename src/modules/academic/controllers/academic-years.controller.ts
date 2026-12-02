@@ -15,19 +15,19 @@ import { UpdateAcademicYearDto } from '../dto/academic-year.dto';
 export class AcademicYearController {
   constructor(private readonly yearService: AcademicYearsService) {}
 
-  // GET /academics/years?status=active|inactive|completed
+  // Get All Academic Years
   @Get()
   findAllYears(@Query('status') status?: AcademicYearStatus) {
     return this.yearService.findAll(status);
   }
 
-  // GET /academics/years/:id
+  // Get Academic Year By ID
   @Get(':id')
   findOneYear(@Param('id', ParseUUIDPipe) id: string) {
     return this.yearService.findOne(id);
   }
 
-  // PATCH /academics/years/:id
+  // Update Academic Year
   @Patch(':id')
   updateYear(
     @Param('id', ParseUUIDPipe) id: string,

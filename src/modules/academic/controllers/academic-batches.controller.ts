@@ -15,25 +15,25 @@ import { BatchStatus } from '../../../generated/prisma/enums';
 export class AcademicBatchController {
   constructor(private readonly batchService: BatchService) {}
 
-  // GET /academics/batches
+  // Get All Batches
   @Get()
   findAllBatches(@Query('status') status?: BatchStatus) {
     return this.batchService.findAll(status);
   }
 
-  // GET /academics/batches/list?status=...
+  // List Batches For Selection
   @Get('list')
   listForSelect(@Query('status') status?: BatchStatus) {
     return this.batchService.listForSelect(status);
   }
 
-  // GET /academics/batches/:id
+  // Get Batch By ID
   @Get(':id')
   findOneBatch(@Param('id', ParseUUIDPipe) id: string) {
     return this.batchService.findOne(id);
   }
 
-  // PATCH /academics/batches/:id
+  // Update Batch
   @Patch(':id')
   updateBatch(
     @Param('id', ParseUUIDPipe) id: string,

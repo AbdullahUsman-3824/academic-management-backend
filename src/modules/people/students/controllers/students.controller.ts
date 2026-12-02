@@ -36,11 +36,7 @@ export class StudentsController {
     private readonly enrollmentsService: EnrollmentsService,
   ) {}
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  ADMIN / STAFF ROUTES
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  // ── 1. Enroll single student ──────────────────────────────────────────────
+  // Create Student
   @Post()
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateStudentDto) {
@@ -52,24 +48,7 @@ export class StudentsController {
     };
   }
 
-  // ── 2. List / search / filter ─────────────────────────────────────────────
-  @Get()
-  async findAll(@Query() query: QueryStudentsDto) {
-    const result = await this.studentsService.list(query);
-    return {
-      success: true,
-      data: result.data,
-      meta: result.meta,
-    };
-  }
-
-  @Get('options')
-  async getStudentOptions() {
-    const data = await this.studentsService.listOptions();
-    return { success: true, data };
-  }
-
-  // ── 3. Bulk enrollment ────────────────────────────────────────────────────
+  // Bulk Enroll Students
   @Post('bulk')
   @UseInterceptors(
     FileInterceptor('file', {
@@ -98,7 +77,25 @@ export class StudentsController {
     };
   }
 
-  // ── 4. Download bulk template ─────────────────────────────────────────────
+  // Get All Students
+  @Get()
+  async findAll(@Query() query: QueryStudentsDto) {
+    const result = await this.studentsService.list(query);
+    return {
+      success: true,
+      data: result.data,
+      meta: result.meta,
+    };
+  }
+
+  // Get Student Options
+  @Get('options')
+  async getStudentOptions() {
+    const data = await this.studentsService.listOptions();
+    return { success: true, data };
+  }
+
+  // Download Bulk Enrollment Template
   @Get('bulk/template')
   async downloadTemplate(@Res() res: Response) {
     const buffer = await this.studentsService.getBulkTemplate();
@@ -114,32 +111,28 @@ export class StudentsController {
     res.end(buffer);
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  STUDENT SELF-SERVICE ROUTES  (students/me/*)
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  // ── 5. Basic info  ─────────────────────────────────────────────────────────
+  // Get My Student Info
   @Get('me')
   async getMe(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMe(user.id);
     return { success: true, data };
   }
 
-  // ── 6. Dashboard  ──────────────────────────────────────────────────────────
+  // Get My Dashboard
   @Get('me/dashboard')
   async getMyDashboard(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyDashboard(user.id);
     return { success: true, data };
   }
 
-  // ── 6.5. Courses List ─────────────────────────────────────────────────────
+  // Get My Course Options
   @Get('me/course-options')
   async getMyCoursesOptions(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyCourseOptions(user.id);
     return { success: true, data };
   }
 
-  // ── 7. Marks (all courses + filters) ──────────────────────────────────────
+  // Get My Marks
   @Get('me/marks')
   async getMyMarks(
     @CurrentUser() user: SafeUser,
@@ -149,32 +142,28 @@ export class StudentsController {
     return { success: true, data };
   }
 
-  // ── 8. Results / Transcript ───────────────────────────────────────────────
+  // Get My Results
   @Get('me/results')
   async getMyResults(@CurrentUser() _user: SafeUser) {
     // const data = await this.studentsService.getMyResults(user.id);
     // return { success: true, data };
   }
 
-  // ── 9. Fees ───────────────────────────────────────────────────────────────
+  // Get My Fees
   @Get('me/fees')
   async getMyFees(@CurrentUser() _user: SafeUser) {
     // const data = await this.studentsService.getMyFees(user.id);
     // return { success: true, data };
   }
 
-  // ── 10. Detailed Profile ──────────────────────────────────────────────────
+  // Get My Profile
   @Get('me/profile')
   async getMyProfile(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyProfile(user.id);
     return { success: true, data };
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  PARAMETRIC ROUTES (must come after static routes)
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  // ── 11. Get one student ───────────────────────────────────────────────────
+  // Get Student By ID
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.studentsService.findOne(id);
@@ -184,7 +173,20 @@ export class StudentsController {
     };
   }
 
-  // ── 12. Update profile ────────────────────────────────────────────────────
+  // Get Student Course Enrollments
+  @Get(':studentId/course-enrollments')
+  async getCourseEnrollments(
+    @Param('studentId', ParseUUIDPipe) studentId: string,
+    @Query() query: StudentCourseEnrollmentsQueryDto,
+  ) {
+    const result = await this.enrollmentsService.getStudentCourseEnrollments(
+      studentId,
+      query,
+    );
+    return { success: true, ...result };
+  }
+
+  // Update Student
   @Patch(':id')
   async update(
     @Param('id', ParseUUIDPipe) id: string,
@@ -198,7 +200,7 @@ export class StudentsController {
     };
   }
 
-  // ── 13. Update status only ────────────────────────────────────────────────
+  // Update Student Status
   @Patch(':id/status')
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
@@ -210,17 +212,5 @@ export class StudentsController {
       message: 'Student status updated successfully',
       data,
     };
-  }
-
-  @Get(':studentId/course-enrollments')
-  async getCourseEnrollments(
-    @Param('studentId', ParseUUIDPipe) studentId: string,
-    @Query() query: StudentCourseEnrollmentsQueryDto,
-  ) {
-    const result = await this.enrollmentsService.getStudentCourseEnrollments(
-      studentId,
-      query,
-    );
-    return { success: true, ...result };
   }
 }

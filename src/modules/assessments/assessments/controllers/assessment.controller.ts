@@ -26,88 +26,104 @@ import {
 export class AssessmentController {
   constructor(private assessmentService: AssessmentService) {}
 
-  // Get all assessment categories
+  // Create Assessment
+  @Post()
+  async createAssessment(
+    @Body() dto: CreateAssessmentDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.assessmentService.createAssessment(dto, user.id);
+    return { success: true, data };
+  }
+
+  // Get All Assessment Categories
   @Get('categories')
   async getCategories() {
     const data = await this.assessmentService.getAssessmentCategories();
     return { success: true, data };
   }
 
-  // Get assessments for a specific allocation
+  // Get Assessments By Allocation
   @Get('allocation/:allocationId')
   async getAssessmentsByAllocation(
     @Param('allocationId') allocationId: string,
-    @CurrentUser() user: SafeUser
+    @CurrentUser() user: SafeUser,
   ) {
-    const data = await this.assessmentService.getAssessmentsByAllocation(allocationId, user.id);
+    const data = await this.assessmentService.getAssessmentsByAllocation(
+      allocationId,
+      user.id,
+    );
     return { success: true, data };
   }
 
-  // Create new assessment
-  @Post()
-  async createAssessment(
-    @Body() dto: CreateAssessmentDto,
-    @CurrentUser() user: SafeUser
-  ) {
-    const data = await this.assessmentService.createAssessment(dto, user.id);
-    return { success: true, data };
-  }
-
-  // Update assessment
-  @Put(':id')
-  async updateAssessment(
-    @Param('id') id: string,
-    @Body() dto: UpdateAssessmentDto,
-    @CurrentUser() user: SafeUser
-  ) {
-    const data = await this.assessmentService.updateAssessment(id, dto, user.id);
-    return { success: true, data };
-  }
-
-  // Delete assessment
-  @Delete(':id')
-  async deleteAssessment(@Param('id') id: string, @CurrentUser() user: SafeUser) {
-    await this.assessmentService.deleteAssessment(id, user.id);
-    return { success: true, message: 'Assessment deleted successfully' };
-  }
-
-  // Get assessment details with student marks
+  // Get Assessment Details
   @Get(':id/details')
   async getAssessmentDetails(
     @Param('id') id: string,
-    @CurrentUser() user: SafeUser
+    @CurrentUser() user: SafeUser,
   ) {
     const data = await this.assessmentService.getAssessmentDetails(id, user.id);
     return { success: true, data };
   }
 
-  // Bulk mark entry
+  // Update Assessment
+  @Put(':id')
+  async updateAssessment(
+    @Param('id') id: string,
+    @Body() dto: UpdateAssessmentDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.assessmentService.updateAssessment(
+      id,
+      dto,
+      user.id,
+    );
+    return { success: true, data };
+  }
+
+  // Delete Assessment
+  @Delete(':id')
+  async deleteAssessment(
+    @Param('id') id: string,
+    @CurrentUser() user: SafeUser,
+  ) {
+    await this.assessmentService.deleteAssessment(id, user.id);
+    return { success: true, message: 'Assessment deleted successfully' };
+  }
+
+  // Bulk Mark Entry
   @Post('marks/bulk')
-  async bulkMarkEntry(@Body() dto: BulkMarkEntryDto, @CurrentUser() user: SafeUser) {
+  async bulkMarkEntry(
+    @Body() dto: BulkMarkEntryDto,
+    @CurrentUser() user: SafeUser,
+  ) {
     const data = await this.assessmentService.bulkMarkEntry(dto, user.id);
     return { success: true, data };
   }
 
-  // Update single student mark
+  // Update Student Mark
   @Put(':assessmentId/marks/:studentId')
   async updateStudentMark(
     @Param('assessmentId') assessmentId: string,
     @Param('studentId') studentId: string,
     @Body() dto: UpdateStudentMarkDto,
-    @CurrentUser() user: SafeUser
+    @CurrentUser() user: SafeUser,
   ) {
     const data = await this.assessmentService.updateStudentMark(
       assessmentId,
       studentId,
       dto,
-      user.id
+      user.id,
     );
     return { success: true, data };
   }
 
-  // Submit assessment (lock it)
+  // Submit Assessment
   @Post(':id/submit')
-  async submitAssessment(@Param('id') id: string, @CurrentUser() user: SafeUser) {
+  async submitAssessment(
+    @Param('id') id: string,
+    @CurrentUser() user: SafeUser,
+  ) {
     const data = await this.assessmentService.submitAssessment(id, user.id);
     return { success: true, data };
   }

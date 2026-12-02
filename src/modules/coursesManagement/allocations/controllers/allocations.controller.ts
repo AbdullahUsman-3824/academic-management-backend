@@ -24,16 +24,7 @@ import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 export class AllocationsController {
   constructor(private readonly allocationsService: AllocationsService) {}
 
-  @Get()
-  async findAll(@Query() query: GetAllocationsQueryDto) {
-    const result = await this.allocationsService.findAll(query);
-    return {
-      success: true,
-      data: result.data,
-      pagination: result.pagination,
-    };
-  }
-
+  // Create Allocation
   @Post()
   async create(@Body() dto: CreateAllocationDto) {
     const data = await this.allocationsService.create(dto);
@@ -44,6 +35,7 @@ export class AllocationsController {
     };
   }
 
+  // Bulk Create Allocations
   @Post('bulk')
   async bulkCreate(@Body() dto: BulkAllocationDto) {
     const data = await this.allocationsService.bulkCreate(dto);
@@ -54,11 +46,24 @@ export class AllocationsController {
     };
   }
 
+  // Get All Allocations
+  @Get()
+  async findAll(@Query() query: GetAllocationsQueryDto) {
+    const result = await this.allocationsService.findAll(query);
+    return {
+      success: true,
+      data: result.data,
+      pagination: result.pagination,
+    };
+  }
+
+  // Get Current Session Groups
   @Get('groups/current')
   getCurrentSessionGroups() {
     return this.allocationsService.getCurrentSessionGroups();
   }
 
+  // Get Faculty Options
   @Get('faculty-options')
   async getFacultyOptions() {
     const data = await this.allocationsService.getFacultyOptions();
@@ -68,22 +73,26 @@ export class AllocationsController {
     };
   }
 
+  // Get Current Section Allocations
   @Get('current/:sectionId')
   getCurrent(@Param('sectionId', ParseUUIDPipe) sectionId: string) {
     return this.allocationsService.getCurrentSectionAllocations(sectionId);
   }
 
+  // Get Section Allocation History
   @Get('history/:sectionId')
   getHistory(@Param('sectionId', ParseUUIDPipe) sectionId: string) {
     return this.allocationsService.getSectionAllocationHistory(sectionId);
   }
 
+  // Get Allocation By ID
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.allocationsService.findOne(id);
     return { success: true, data };
   }
 
+  // Update Allocation
   @Patch(':id')
   async update(
     @Param('id', ParseUUIDPipe) id: string,
@@ -97,6 +106,7 @@ export class AllocationsController {
     };
   }
 
+  // Delete Allocation
   @Delete(':id')
   async remove(@Param('id', ParseUUIDPipe) id: string) {
     const result = await this.allocationsService.remove(id);

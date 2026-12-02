@@ -21,19 +21,19 @@ export class AcademicController {
     private readonly prisma: PrismaService,
   ) {}
 
-  // POST /academics/setup
+  // Set Up Academic Structure
   @Post('setup')
   createSetup(@Body() dto: AcademicSetupDto) {
     return this.academicService.setup(dto);
   }
 
-  // GET /academics/overview
+  // Get Academic Overview
   @Get('overview')
   getOverview() {
     return this.academicService.getOverview();
   }
 
-  // GET /academics/semesters
+  // Get All Semesters
   @Get('semesters')
   async getSemesters() {
     const semesters = await this.semesterService.findAll();
@@ -43,7 +43,7 @@ export class AcademicController {
     };
   }
 
-  // GET /academics/batches/:batchId/semesters
+  // Get Semesters For Batch
   @Get('batches/:batchId/semesters')
   async getBatchSemesters(@Param('batchId', ParseUUIDPipe) batchId: string) {
     const semesters = await this.semesterService.findForBatch(batchId);
@@ -53,7 +53,7 @@ export class AcademicController {
     };
   }
 
-  // GET /academic/sections/:id/semester
+  // Get Section Semester
   @Get('sections/:id/semester')
   async getSectionSemester(@Param('id') id: string) {
     const record = await this.prisma.studentAcademicRecord.findFirst({

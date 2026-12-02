@@ -21,6 +21,7 @@ import { QueryCoursesDto } from '../dto/query-courses.dto';
 export class CoursesController {
   constructor(private readonly coursesService: CoursesService) {}
 
+  // Create Course
   @Post()
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateCourseDto) {
@@ -32,6 +33,7 @@ export class CoursesController {
     };
   }
 
+  // Get All Courses
   @Get()
   async findAll(@Query() query: QueryCoursesDto) {
     const result = await this.coursesService.findAll(query);
@@ -42,12 +44,14 @@ export class CoursesController {
     };
   }
 
+  // Get Course By ID
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.coursesService.findOne(id);
     return { success: true, data };
   }
 
+  // Update Course
   @Patch(':id')
   async update(
     @Param('id', ParseUUIDPipe) id: string,
@@ -61,6 +65,7 @@ export class CoursesController {
     };
   }
 
+  // Update Course Status
   @Patch(':id/status')
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
@@ -74,6 +79,7 @@ export class CoursesController {
     };
   }
 
+  // Delete Course
   @Delete(':id')
   async remove(@Param('id', ParseUUIDPipe) id: string) {
     await this.coursesService.remove(id);
