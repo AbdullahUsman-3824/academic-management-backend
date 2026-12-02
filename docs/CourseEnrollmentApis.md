@@ -1,6 +1,6 @@
 # Course Enrollment APIs
 
-> **Base URL**: `http://localhost:3000/api`  
+> **Base URL**: `http://localhost:3000`
 > **Auth**: All routes require `Authorization: Bearer <token>`. Extra/reappear enrollment, sync, and drop operations additionally require an admin token.
 
 ---
@@ -10,134 +10,387 @@
 1. [List Course Offerings and Enrollment Counts](#list-course-offerings-and-enrollment-counts)
 2. [Get Enrollment Details](#get-enrollment-details)
 3. [List Students in a Course Allocation](#list-students-in-a-course-allocation)
-4. [List a Student's Course Enrollments](#list-a-students-course-enrollments)
-5. [Get Available Allocations for a Student Record](#get-available-allocations-for-a-student-record)
-6. [Create an Extra Enrollment](#create-an-extra-enrollment)
-7. [Create a Reappear Enrollment](#create-a-reappear-enrollment)
-8. [Synchronize Enrollments](#synchronize-enrollments)
-9. [Drop an Enrollment](#drop-an-enrollment)
+4. [Create an Extra or Reappear Enrollment](#create-an-extra-or-reappear-enrollment)
+5. [Synchronize Enrollments](#synchronize-enrollments)
+6. [Drop an Enrollment](#drop-an-enrollment)
+7. [Lookups](#lookups)
 
 ---
 
-### List Course Offerings and Enrollment Counts
+## List Course Offerings and Enrollment Counts
 
 ```http
-GET /api/course-enrollments?academicSessionId=uuid&batchId=uuid&semesterId=uuid&sectionId=uuid&courseId=uuid&page=1&limit=20
+GET /course-enrollments?academicSessionId=uuid&sectionId=uuid
 ```
 
-Optional filters: `academicSessionId`, `batchId`, `semesterId`, `sectionId`,
-`courseId`, `allocationStatus` (`active` or `inactive`), and `search`. Pagination
-defaults to `page=1`, `limit=20` (maximum `100`). `sortBy` accepts `courseName`,
-`courseCode`, `creditHours`, `facultyName`, or `createdAt`; `sortOrder` accepts
-`asc` or `desc`.
+Both query parameters are required. The endpoint returns the courses allocated
+to the section for the specified academic session, with enrollment counts.
 
----
-
-### Get Enrollment Details
-
-```http
-GET /api/course-enrollments/:id
-```
-
----
-
-### List Students in a Course Allocation
-
-```http
-GET /api/course-enrollments/:allocationId/students?search=jane&status=enrolled&page=1&limit=20
-```
-
-Optional filters: `search`, `status` (`enrolled`, `dropped`, `completed`,
-`failed`, or `reappear`), and `isExtra`. Pagination defaults to `page=1`,
-`limit=20` (maximum `100`). `sortBy` accepts `studentName`,
-`registrationNumber`, or `enrolledAt`; `sortOrder` accepts `asc` or `desc`.
-
----
-
-### List a Student's Course Enrollments
-
-```http
-GET /api/students/:studentId/course-enrollments?academicSessionId=uuid&status=enrolled&page=1&limit=20
-```
-
-Optional filters: `academicSessionId`, `allSessions=true`, and `status`
-(`enrolled`, `dropped`, `completed`, `failed`, or `reappear`). Pagination
-defaults to `page=1`, `limit=20` (maximum `100`). `sortBy` accepts
-`courseName` or `enrolledAt`; `sortOrder` accepts `asc` or `desc`.
-
----
-
-### Get Available Allocations for a Student Record
-
-```http
-GET /api/course-enrollments/available-allocations/:recordId?search=law&page=1&limit=20
-```
-
-Search and pagination are optional; `page` defaults to `1` and `limit` to `20`
-(maximum `100`). Returns active allocations in the record's academic session
-that the student is not already enrolled in.
-
----
-
-### Create an Extra Enrollment
-
-```http
-POST /api/course-enrollments/extra
-Authorization: Bearer <admin-token>
-Content-Type: application/json
-
+```json
 {
-  "studentAcademicRecordId": "uuid",
-  "allocationId": "uuid"
+  "success": true,
+  "info": {
+    "session": {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "name": "2024-2025",
+      "status": "active"
+    },
+    "batch": {
+      "id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+      "name": "Batch A"
+    },
+    "section": {
+      "id": "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
+      "name": "Section 1"
+    },
+    "totalCourses": 1
+  },
+  "courses": [
+    {
+      "courseId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "name": "Data Structures",
+      "code": "CS201",
+      "facultyName": "Dr. Jane Smith",
+      "totalEnrolled": 45,
+      "counts": {
+        "regular": 30,
+        "extra": 10,
+        "reappear": 5
+      }
+    }
+  ]
 }
 ```
 
 ---
 
-### Create a Reappear Enrollment
+## Get Enrollment Details
 
 ```http
-POST /api/course-enrollments/reappear
-Authorization: Bearer <admin-token>
-Content-Type: application/json
+GET /course-enrollments/:id
+```
 
+```json
 {
-  "studentAcademicRecordId": "uuid",
-  "allocationId": "uuid"
+  "success": true,
+  "data": {
+    "student": {
+      "id": "cc9e6679-7425-40de-944b-e07fc1f90ae7",
+      "name": "Alex Student",
+      "regNumber": "2024-CS-001",
+      "semester": 1
+    },
+    "course": {
+      "id": "8c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "name": "Data Structures",
+      "code": "CS201"
+    },
+    "academicSession": {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "name": "2024-2025"
+    },
+    "section": {
+      "id": "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
+      "name": "Section 1"
+    },
+    "attempt": 1,
+    "enrollmentDate": "2026-12-02T10:00:00.000Z",
+    "enrollmentType": "regular"
+  }
 }
 ```
 
 ---
 
-### Synchronize Enrollments
-
-Synchronizes expected enrollments for the requested session, section, and
-semester. Requires an admin token.
+## List Students in a Course Allocation
 
 ```http
-POST /api/course-enrollments/sync
-Authorization: Bearer <admin-token>
-Content-Type: application/json
+GET /course-enrollments/:allocationId/students?page=1&limit=20
+```
 
+Optional filters: `search` and `enrollmentType` (`regular`, `extra`, or
+`reappear`). Pagination defaults to `page=1`, `limit=20` (maximum `100`).
+Results are ordered by student registration number. The `counts` in the
+response are allocation-wide and are not affected by these filters.
+
+```json
 {
-  "academicSessionId": "uuid",
-  "sectionId": "uuid",
+  "success": true,
+  "allocation": {
+    "allocationId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    "allocationType": "REGULAR",
+    "allocationStatus": "active",
+    "course": {
+      "id": "8c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "name": "Data Structures",
+      "code": "CS201",
+      "creditHours": 3
+    },
+    "faculty": {
+      "id": "9c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "employeeNumber": "EMP001",
+      "name": "Dr. Jane Smith"
+    },
+    "section": {
+      "id": "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
+      "name": "Section 1",
+      "batch": {
+        "id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+        "name": "Batch A"
+      }
+    },
+    "semester": {
+      "id": "aa9e6679-7425-40de-944b-e07fc1f90ae7",
+      "number": 1
+    },
+    "academicSession": {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "name": "2024-2025"
+    }
+  },
+  "totalEnrolled": 45,
+  "counts": {
+    "regular": 30,
+    "extra": 10,
+    "reappear": 5
+  },
+  "data": [
+    {
+      "id": "bb9e6679-7425-40de-944b-e07fc1f90ae7",
+      "student": {
+        "id": "cc9e6679-7425-40de-944b-e07fc1f90ae7",
+        "stdRegNumber": "2024-CS-001",
+        "firstName": "Alex",
+        "middleName": null,
+        "lastName": "Student",
+        "name": "Alex Student",
+        "registrationNumber": "2024-CS-001"
+      },
+      "enrollmentType": "regular",
+      "attemptNumber": 1,
+      "status": "enrolled",
+      "enrolledAt": "2026-12-02T10:00:00.000Z"
+    }
+  ],
+  "pagination": {
+    "total": 45,
+    "page": 1,
+    "limit": 20,
+    "totalPages": 3
+  }
+}
+```
+
+---
+
+## Create an Extra or Reappear Enrollment
+
+```http
+POST /course-enrollments
+```
+
+Admin token required. Use `enrollmentType: "EXTRA"` to enroll a student in a
+course outside their normal section, or `"REAPPEAR"` to register a repeat
+attempt. A reappear enrollment requires at least one previous enrollment for
+that course.
+
+**Request body**
+
+```json
+{
+  "studentAcademicRecordId": "dd9e6679-7425-40de-944b-e07fc1f90ae7",
+  "allocationId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "enrollmentType": "EXTRA"
+}
+```
+
+| Field                     | Type   | Required | Values              |
+| ------------------------- | ------ | -------- | ------------------- |
+| `studentAcademicRecordId` | UUID   | yes      | —                   |
+| `allocationId`            | UUID   | yes      | —                   |
+| `enrollmentType`          | string | yes      | `EXTRA`, `REAPPEAR` |
+
+**Response**
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "bb9e6679-7425-40de-944b-e07fc1f90ae7",
+    "studentAcademicRecordId": "dd9e6679-7425-40de-944b-e07fc1f90ae7",
+    "allocationId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    "attemptNumber": 1,
+    "status": "enrolled",
+    "isExtra": true,
+    "enrolledAt": "2026-12-02T10:00:00.000Z",
+    "droppedAt": null,
+    "droppedReason": null
+  }
+}
+```
+
+---
+
+## Synchronize Enrollments
+
+```http
+POST /course-enrollments/sync
+```
+
+Admin token required. Bulk-creates enrollments for every student in the given
+section and semester who is not already enrolled in each active allocation for
+that session. Safe to call multiple times — existing enrollments are skipped.
+
+**Request body**
+
+```json
+{
+  "academicSessionId": "550e8400-e29b-41d4-a716-446655440000",
+  "sectionId": "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
   "semesterNumber": 1
 }
 ```
 
+| Field               | Type        | Required |
+| ------------------- | ----------- | -------- |
+| `academicSessionId` | UUID        | yes      |
+| `sectionId`         | UUID        | yes      |
+| `semesterNumber`    | integer ≥ 1 | yes      |
+
+**Response**
+
+```json
+{
+  "success": true,
+  "data": {
+    "totalExpected": 150,
+    "created": 12,
+    "alreadyExisting": 138,
+    "failed": 0
+  }
+}
+```
+
 ---
 
-### Drop an Enrollment
-
-Requires an admin token. `reason` is required and limited to 500 characters.
+## Drop an Enrollment
 
 ```http
-PATCH /api/course-enrollments/:id/drop
-Authorization: Bearer <admin-token>
-Content-Type: application/json
+PATCH /course-enrollments/:id/drop
+```
 
+Admin token required. Sets the enrollment status to `dropped`. Cannot drop an
+enrollment whose registration has been finalized, or one that is already
+dropped.
+
+**Request body**
+
+```json
 {
-  "reason": "Schedule conflict"
+  "reason": "Student requested withdrawal"
+}
+```
+
+| Field    | Type   | Required | Max length |
+| -------- | ------ | -------- | ---------- |
+| `reason` | string | yes      | 500 chars  |
+
+**Response** — returns the full enrollment record after the drop.
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "bb9e6679-7425-40de-944b-e07fc1f90ae7",
+    "status": "dropped",
+    "droppedAt": "2026-12-02T12:00:00.000Z",
+    "droppedReason": "Student requested withdrawal",
+    "studentAcademicRecord": {
+      "student": {
+        "id": "cc9e6679-7425-40de-944b-e07fc1f90ae7",
+        "firstName": "Alex",
+        "lastName": "Student"
+      },
+      "academicSession": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "name": "2024-2025"
+      },
+      "section": {
+        "id": "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
+        "name": "Section 1"
+      }
+    },
+    "allocation": {
+      "batchCourseAssignment": {
+        "course": {
+          "id": "8c9e6679-7425-40de-944b-e07fc1f90ae7",
+          "name": "Data Structures",
+          "code": "CS201"
+        }
+      }
+    }
+  }
+}
+```
+
+---
+
+## Lookups
+
+### Batch List
+
+Returns the batch ID and name for dropdowns. The `status` filter is optional;
+allowed values are `ACTIVE`, `COMPLETED`, and `CANCELLED`.
+
+```http
+GET /academics/batches/list?status=ACTIVE
+```
+
+```json
+[
+  {
+    "id": "uuid",
+    "name": "Batch 2026"
+  }
+]
+```
+
+### List Sections for a Batch
+
+Returns the sections belonging to the batch, ordered by name.
+
+```http
+GET /academics/batches/:batchId/sections
+```
+
+```json
+[
+  {
+    "id": "uuid",
+    "name": "A"
+  }
+]
+```
+
+### List Student Options
+
+Returns a lightweight list for dropdowns.
+
+```http
+GET /students/options
+```
+
+**Response**:
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "uuid",
+      "name": "Jane Smith",
+      "regNumber": "2026001"
+    }
+  ]
 }
 ```

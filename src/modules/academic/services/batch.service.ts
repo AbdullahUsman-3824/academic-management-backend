@@ -38,6 +38,14 @@ type BatchWithRelations = Prisma.BatchGetPayload<{
 export class BatchService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private validateStatus(status?: BatchStatus) {
+    if (status && !Object.values(BatchStatus).includes(status)) {
+      throw new BadRequestException(
+        `Invalid status "${status}". Allowed values: ${Object.values(BatchStatus).join(', ')}`,
+      );
+    }
+  }
+
   async create(createBatchDto: CreateBatchDto, tx?: TxClient) {
     const { name, entryYearId, programDuration, sectionCapacity } =
       createBatchDto;
@@ -84,11 +92,7 @@ export class BatchService {
   }
 
   async findAll(status?: BatchStatus): Promise<MappedBatchResponse[]> {
-    if (status && !Object.values(BatchStatus).includes(status)) {
-      throw new BadRequestException(
-        `Invalid status "${status}". Allowed values: ${Object.values(BatchStatus).join(', ')}`,
-      );
-    }
+    this.validateStatus(status);
 
     const batches = await this.prisma.batch.findMany({
       where: {
@@ -101,6 +105,25 @@ export class BatchService {
     });
 
     return batches.map((batch) => this.toBatchResponse(batch));
+  }
+
+  async listForSelect(
+    status?: BatchStatus,
+  ): Promise<{ id: string; name: string }[]> {
+    this.validateStatus(status);
+
+    return this.prisma.batch.findMany({
+      where: {
+        ...(status && { status }),
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+      select: {
+        id: true,
+        name: true,
+      },
+    });
   }
 
   async findOne(id: string): Promise<MappedBatchResponse> {

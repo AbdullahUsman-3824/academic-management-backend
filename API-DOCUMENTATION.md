@@ -229,6 +229,15 @@ POST /api/academics/sessions/:id/complete
 GET /api/academics/batches?status=ACTIVE
 ```
 
+#### List Batches for Dropdowns
+
+```http
+GET /api/academics/batches/list?status=ACTIVE
+```
+
+Returns a lightweight list containing only each batch's `id` and `name`. The
+`status` filter is optional.
+
 #### Get Batch Details
 
 ```http
@@ -947,6 +956,29 @@ GET /api/students?batchId=uuid&sectionId=uuid&status=ACTIVE&search=jane&page=1&l
     "limit": 10,
     "totalPages": 12
   }
+}
+```
+
+### List Student Options
+
+Returns a lightweight list for dropdowns.
+
+```http
+GET /api/students/options
+```
+
+**Response**:
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "uuid",
+      "name": "Jane Smith",
+      "regNumber": "2026001"
+    }
+  ]
 }
 ```
 

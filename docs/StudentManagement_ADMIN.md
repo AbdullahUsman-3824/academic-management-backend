@@ -253,6 +253,27 @@ GET /api/students?page=1&limit=20&search=ali&status=active&batchId=8b4f2c31-7c51
 
 ---
 
+## Student Options
+
+### `GET /api/students/options`
+
+Returns only student IDs, names, and registration numbers for dropdowns.
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "c5b8c6a1-2c41-4f3a-8d7b-123456789abc",
+      "name": "Ali Ahmed Khan",
+      "regNumber": "SP26-CS-001"
+    }
+  ]
+}
+```
+
+---
+
 ## 3. Get Student by ID
 
 ### `GET /api/students/:id`
@@ -710,3 +731,80 @@ Current Prisma `Student` model is compatible. Recommended practices:
 - `status` → default `"active"`
 
 The default student password lives in system settings / configuration, not in the Student model.
+
+### List a Student's Course Enrollments
+
+```http
+GET /students/:studentId/course-enrollments?academicSessionId=uuid&status=enrolled&page=1&limit=20
+```
+
+Optional filters: `academicSessionId`, `allSessions=true`, and `status`
+(`enrolled`, `dropped`, `completed`, `failed`, or `reappear`). Defaults to the
+active academic session when no `academicSessionId` is provided. Pagination
+defaults to `page=1`, `limit=20` (maximum `100`). `sortBy` accepts `courseName`
+or `enrolledAt`; `sortOrder` accepts `asc` or `desc`.
+
+```json
+{
+  "success": true,
+  "academicSessions": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "name": "2024-2025",
+      "status": "ACTIVE",
+      "startDate": "2024-09-01",
+      "endDate": "2025-06-30"
+    }
+  ],
+  "selectedAcademicSessionId": "550e8400-e29b-41d4-a716-446655440000",
+  "data": [
+    {
+      "id": "bb9e6679-7425-40de-944b-e07fc1f90ae7",
+      "studentAcademicRecordId": "dd9e6679-7425-40de-944b-e07fc1f90ae7",
+      "allocationId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "attemptNumber": 1,
+      "status": "enrolled",
+      "isExtra": false,
+      "enrollmentType": "regular",
+      "enrolledAt": "2026-12-02T10:00:00.000Z",
+      "droppedAt": null,
+      "droppedReason": null,
+      "allocationType": "REGULAR",
+      "allocationStatus": "active",
+      "course": {
+        "id": "8c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "name": "Data Structures",
+        "code": "CS201",
+        "creditHours": 3
+      },
+      "creditHours": 3,
+      "faculty": {
+        "id": "9c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "employeeNumber": "EMP001",
+        "name": "Dr. Jane Smith"
+      },
+      "section": {
+        "id": "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
+        "name": "Section 1",
+        "batch": {
+          "id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+          "name": "Batch A"
+        }
+      },
+      "semester": { "id": "aa9e6679-7425-40de-944b-e07fc1f90ae7", "number": 1 },
+      "academicSession": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "name": "2024-2025"
+      }
+    }
+  ],
+  "pagination": {
+    "total": 6,
+    "page": 1,
+    "limit": 20,
+    "totalPages": 1
+  }
+}
+```
+
+---

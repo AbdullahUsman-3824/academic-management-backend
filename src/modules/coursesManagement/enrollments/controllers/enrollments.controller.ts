@@ -11,7 +11,6 @@ import {
 } from '@nestjs/common';
 import { EnrollmentsService } from '../services/enrollments.service';
 import {
-  AvailableAllocationsQueryDto,
   DropEnrollmentDto,
   ManualEnrollmentDto,
   SyncEnrollmentsDto,
@@ -28,46 +27,17 @@ import { AdminGuard } from '../../../../common/guards/admin.guard';
 export class CourseEnrollmentsController {
   constructor(private readonly enrollmentsService: EnrollmentsService) {}
 
-  @Post('extra')
-  @UseGuards(AdminGuard)
-  async createExtraEnrollment(@Body() dto: ManualEnrollmentDto) {
-    const data = await this.enrollmentsService.createExtraEnrollment(dto);
-    return { success: true, data };
-  }
-
-  @Post('reappear')
-  @UseGuards(AdminGuard)
-  async createReappearEnrollment(@Body() dto: ManualEnrollmentDto) {
-    const data = await this.enrollmentsService.createReappearEnrollment(dto);
-    return { success: true, data };
-  }
-
-  @Post('sync')
-  @UseGuards(AdminGuard)
-  async synchronizeEnrollments(@Body() dto: SyncEnrollmentsDto) {
-    const data = await this.enrollmentsService.synchronizeEnrollments(dto);
-    return { success: true, data };
-  }
-
+  // GET /course-enrollments?academicSessionId=...&sectionId=...
   @Get()
   async listCourseEnrollments(@Query() query: CourseEnrollmentListQueryDto) {
-    const result = await this.enrollmentsService.listCourseEnrollments(query);
+    const result = await this.enrollmentsService.listCourseEnrollments(
+      query.academicSessionId,
+      query.sectionId,
+    );
     return { success: true, ...result };
   }
 
-  @Get('available-allocations/:recordId')
-  async getAvailableAllocationsForRecord(
-    @Param('recordId', ParseUUIDPipe) recordId: string,
-    @Query() query: AvailableAllocationsQueryDto,
-  ) {
-    const result =
-      await this.enrollmentsService.getAvailableAllocationsForRecord(
-        recordId,
-        query,
-      );
-    return { success: true, ...result };
-  }
-
+  // GET /course-enrollments/:allocationId/students?search=...&enrollmentType=...&page=...&limit=...
   @Get(':allocationId/students')
   async getAllocationStudents(
     @Param('allocationId', ParseUUIDPipe) allocationId: string,
@@ -80,12 +50,30 @@ export class CourseEnrollmentsController {
     return { success: true, ...result };
   }
 
+  // GET /course-enrollments/:id
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.enrollmentsService.findOne(id);
     return { success: true, data };
   }
 
+  // POST /course-enrollments
+  @Post()
+  @UseGuards(AdminGuard)
+  async createExtraEnrollment(@Body() dto: ManualEnrollmentDto) {
+    const data = await this.enrollmentsService.createAdminEnrollment(dto);
+    return { success: true, data };
+  }
+
+  // POST /course-enrollments/sync
+  @Post('sync')
+  @UseGuards(AdminGuard)
+  async synchronizeEnrollments(@Body() dto: SyncEnrollmentsDto) {
+    const data = await this.enrollmentsService.synchronizeEnrollments(dto);
+    return { success: true, data };
+  }
+
+  // PATCH /course-enrollments/:id/drop
   @Patch(':id/drop')
   @UseGuards(AdminGuard)
   async dropEnrollment(

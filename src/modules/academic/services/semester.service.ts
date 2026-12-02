@@ -16,6 +16,29 @@ export class SemesterService {
     });
   }
 
+  async findForBatch(batchId: string) {
+    const batch = await this.prisma.batch.findUnique({
+      where: { id: batchId },
+      select: { programDuration: true },
+    });
+
+    if (!batch) {
+      throw new NotFoundException(`Batch with ID "${batchId}" not found`);
+    }
+
+    return this.prisma.semester.findMany({
+      where: {
+        isActive: true,
+        number: { gte: 1, lte: batch.programDuration * 2 },
+      },
+      orderBy: { number: 'asc' },
+      select: {
+        id: true,
+        number: true,
+      },
+    });
+  }
+
   /**
    * Find a semester by ID
    */

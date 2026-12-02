@@ -1,13 +1,12 @@
 import { Type } from 'class-transformer';
 import {
-  IsOptional,
   IsInt,
   IsNotEmpty,
   IsString,
   IsUUID,
-  Max,
   MaxLength,
   Min,
+  IsEnum,
 } from 'class-validator';
 
 export class ManualEnrollmentDto {
@@ -16,6 +15,9 @@ export class ManualEnrollmentDto {
 
   @IsUUID('4')
   allocationId!: string;
+
+  @IsEnum(['EXTRA', 'REAPPEAR'])
+  enrollmentType!: 'EXTRA' | 'REAPPEAR';
 }
 
 export class DropEnrollmentDto {
@@ -38,25 +40,6 @@ export class SyncEnrollmentsDto {
   semesterNumber!: number;
 }
 
-export class AvailableAllocationsQueryDto {
-  @IsOptional()
-  @IsString()
-  search?: string;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Type(() => Number)
-  page?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(100)
-  @Type(() => Number)
-  limit?: number;
-}
-
 export interface EnrollmentResponseDto {
   id: string;
   studentAcademicRecordId: string;
@@ -67,39 +50,6 @@ export interface EnrollmentResponseDto {
   enrolledAt: Date;
   droppedAt: Date | null;
   droppedReason: string | null;
-}
-
-export interface AvailableAllocationResponseDto {
-  id: string;
-  course: {
-    id: string;
-    name: string;
-    code: string;
-    creditHours: number;
-  };
-  creditHours: number;
-  faculty: {
-    id: string;
-    employeeNumber: string;
-    name: string;
-  };
-  academicSession: { id: string; name: string };
-  section: {
-    id: string;
-    name: string;
-    batch: { id: string; name: string };
-  };
-  semesterNumber: number;
-}
-
-export interface AvailableAllocationsResponseDto {
-  data: AvailableAllocationResponseDto[];
-  pagination: {
-    total: number;
-    page: number;
-    limit: number;
-    totalPages: number;
-  };
 }
 
 export interface EnrollmentSyncSummaryDto {

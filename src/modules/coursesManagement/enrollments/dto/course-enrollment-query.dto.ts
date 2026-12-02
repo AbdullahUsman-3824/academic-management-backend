@@ -10,61 +10,14 @@ import {
   Max,
   Min,
 } from 'class-validator';
-import {
-  CourseAllocationStatus,
-  CourseEnrollmentStatus,
-} from '../../../../generated/prisma/enums';
+import { CourseEnrollmentStatus } from '../../../../generated/prisma/enums';
 
 export class CourseEnrollmentListQueryDto {
-  @IsOptional()
   @IsUUID('4')
-  academicSessionId?: string;
+  academicSessionId!: string;
 
-  @IsOptional()
   @IsUUID('4')
-  batchId?: string;
-
-  @IsOptional()
-  @IsUUID('4')
-  semesterId?: string;
-
-  @IsOptional()
-  @IsUUID('4')
-  sectionId?: string;
-
-  @IsOptional()
-  @IsUUID('4')
-  courseId?: string;
-
-  @IsOptional()
-  @IsEnum(CourseAllocationStatus)
-  allocationStatus?: CourseAllocationStatus;
-
-  @IsOptional()
-  @IsString()
-  search?: string;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Type(() => Number)
-  page?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(100)
-  @Type(() => Number)
-  limit?: number;
-
-  @IsOptional()
-  @IsIn(['courseName', 'courseCode', 'creditHours', 'facultyName', 'createdAt'])
-  sortBy?:
-    'courseName' | 'courseCode' | 'creditHours' | 'facultyName' | 'createdAt';
-
-  @IsOptional()
-  @IsIn(['asc', 'desc'])
-  sortOrder?: 'asc' | 'desc';
+  sectionId!: string;
 }
 
 export class EnrollmentRosterQueryDto {
@@ -73,13 +26,8 @@ export class EnrollmentRosterQueryDto {
   search?: string;
 
   @IsOptional()
-  @IsEnum(CourseEnrollmentStatus)
-  status?: CourseEnrollmentStatus;
-
-  @IsOptional()
-  @IsBoolean()
-  @Transform(({ value }) => value === true || value === 'true' || value === '1')
-  isExtra?: boolean;
+  @IsEnum(['regular', 'extra', 'reappear'])
+  enrollmentType?: 'regular' | 'extra' | 'reappear';
 
   @IsOptional()
   @IsInt()
@@ -93,14 +41,6 @@ export class EnrollmentRosterQueryDto {
   @Max(100)
   @Type(() => Number)
   limit?: number;
-
-  @IsOptional()
-  @IsIn(['studentName', 'registrationNumber', 'enrolledAt'])
-  sortBy?: 'studentName' | 'registrationNumber' | 'enrolledAt';
-
-  @IsOptional()
-  @IsIn(['asc', 'desc'])
-  sortOrder?: 'asc' | 'desc';
 }
 
 export class StudentCourseEnrollmentsQueryDto {

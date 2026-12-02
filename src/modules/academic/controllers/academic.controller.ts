@@ -5,6 +5,7 @@ import {
   Body,
   Param,
   NotFoundException,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { AcademicService } from '../services/academic.service';
 import { SemesterService } from '../services/semester.service';
@@ -36,6 +37,16 @@ export class AcademicController {
   @Get('semesters')
   async getSemesters() {
     const semesters = await this.semesterService.findAll();
+    return {
+      success: true,
+      data: semesters,
+    };
+  }
+
+  // GET /academics/batches/:batchId/semesters
+  @Get('batches/:batchId/semesters')
+  async getBatchSemesters(@Param('batchId', ParseUUIDPipe) batchId: string) {
+    const semesters = await this.semesterService.findForBatch(batchId);
     return {
       success: true,
       data: semesters,

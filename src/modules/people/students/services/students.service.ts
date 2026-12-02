@@ -224,6 +224,27 @@ export class StudentsService {
     };
   }
 
+  async listOptions() {
+    const students = await this.prisma.student.findMany({
+      select: {
+        id: true,
+        firstName: true,
+        middleName: true,
+        lastName: true,
+        stdRegNumber: true,
+      },
+      orderBy: [{ stdRegNumber: 'asc' }, { id: 'asc' }],
+    });
+
+    return students.map((student) => ({
+      id: student.id,
+      name: [student.firstName, student.middleName, student.lastName]
+        .filter(Boolean)
+        .join(' '),
+      regNumber: student.stdRegNumber,
+    }));
+  }
+
   // ── Detail ────────────────────────────────────────────────────────────────
 
   async findOne(id: string): Promise<StudentDetail> {

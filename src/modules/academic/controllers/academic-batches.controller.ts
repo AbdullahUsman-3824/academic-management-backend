@@ -21,6 +21,12 @@ export class AcademicBatchController {
     return this.batchService.findAll(status);
   }
 
+  // GET /academics/batches/list?status=...
+  @Get('list')
+  listForSelect(@Query('status') status?: BatchStatus) {
+    return this.batchService.listForSelect(status);
+  }
+
   // GET /academics/batches/:id
   @Get(':id')
   findOneBatch(@Param('id', ParseUUIDPipe) id: string) {

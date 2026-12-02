@@ -63,6 +63,12 @@ export class StudentsController {
     };
   }
 
+  @Get('options')
+  async getStudentOptions() {
+    const data = await this.studentsService.listOptions();
+    return { success: true, data };
+  }
+
   // ── 3. Bulk enrollment ────────────────────────────────────────────────────
   @Post('bulk')
   @UseInterceptors(
