@@ -17,8 +17,8 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { StudentsService } from '../services/students.service';
-import { EnrollmentsService } from '../../../coursesManagement/enrollments/services/enrollments.service';
-import { StudentCourseEnrollmentsQueryDto } from '../../../coursesManagement/enrollments/dto/course-enrollment-query.dto';
+import { EnrollmentsService } from '../../../courses-management/enrollments/services/enrollments.service';
+import { StudentCourseEnrollmentsQueryDto } from '../../../courses-management/enrollments/dto/course-enrollment-query.dto';
 import { CreateStudentDto } from '../dto/create-student.dto';
 import { UpdateStudentDto } from '../dto/update-student.dto';
 import { UpdateStudentStatusDto } from '../dto/update-student-status.dto';

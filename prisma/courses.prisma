@@ -6,16 +6,26 @@ enum CourseAllocationType {
 }
 
 enum CourseAllocationStatus {
-  active
-  inactive
+  ACTIVE
+  INACTIVE
 }
 
 enum CourseEnrollmentStatus {
-  enrolled
-  dropped
-  completed
-  failed
-  reappear
+  ENROLLED
+  DROPPED
+  COMPLETED
+  FAILED
+  REAPPEAR
+}
+
+enum CourseResult {
+  PASS
+  FAIL
+}
+
+enum ResultStatus {
+  DRAFT
+  FINALIZED
 }
 
 // Global course catalog
@@ -63,7 +73,7 @@ model CourseAllocation {
   sectionId               String                 @map("section_id") @db.Uuid
   academicSessionId       String                 @map("academic_session_id") @db.Uuid
   type                    CourseAllocationType   @default(REGULAR)
-  status                  CourseAllocationStatus @default(active)
+  status                  CourseAllocationStatus @default(ACTIVE)
   createdAt               DateTime               @default(now()) @map("created_at")
   updatedAt               DateTime?              @updatedAt @map("updated_at")
 
@@ -87,7 +97,7 @@ model CourseEnrollment {
   studentAcademicRecordId String                 @map("student_academic_record_id") @db.Uuid
   allocationId            String                 @map("allocation_id") @db.Uuid
   attemptNumber           Int                    @default(1) @map("attempt_number")
-  status                  CourseEnrollmentStatus @default(enrolled)
+  status                  CourseEnrollmentStatus @default(ENROLLED)
   isExtra                 Boolean                @default(false) @map("is_extra")
   enrolledAt              DateTime               @default(now()) @map("enrolled_at")
   droppedAt               DateTime?              @map("dropped_at")
@@ -97,7 +107,7 @@ model CourseEnrollment {
 
   studentAcademicRecord StudentAcademicRecord @relation(fields: [studentAcademicRecordId], references: [id])
   allocation            CourseAllocation      @relation(fields: [allocationId], references: [id])
-  courseResults         StudentCourseResult[]
+  courseResult          StudentCourseResult?
   studentMarks          StudentMark[]
 
   @@unique([studentAcademicRecordId, allocationId])
@@ -107,32 +117,20 @@ model CourseEnrollment {
 
 // Student, course and session are derived through the enrollment
 model StudentCourseResult {
-  id                 String    @id @default(uuid()) @db.Uuid
-  courseEnrollmentId String    @unique @map("course_enrollment_id") @db.Uuid
-  totalPercentage    Decimal   @map("total_percentage") @db.Decimal(5, 2)
-  grade              String?
-  gradePoint         Decimal?  @map("grade_point") @db.Decimal(3, 2)
-  creditHours        Int       @map("credit_hours")
-  status             String    @default("draft")
-  calculatedAt       DateTime? @map("calculated_at")
-  finalizedAt        DateTime? @map("finalized_at")
-  finalizedBy        String?   @map("finalized_by") @db.Uuid
-  createdAt          DateTime  @default(now()) @map("created_at")
-  updatedAt          DateTime? @map("updated_at")
+  id                 String @id @default(uuid()) @db.Uuid
+  courseEnrollmentId String @unique @map("course_enrollment_id") @db.Uuid
+
+  result CourseResult?
+  status ResultStatus  @default(DRAFT)
+
+  finalizedAt DateTime? @map("finalized_at")
+  finalizedBy String?   @map("finalized_by") @db.Uuid
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
 
   courseEnrollment CourseEnrollment @relation(fields: [courseEnrollmentId], references: [id])
   finalizedByUser  User?            @relation(fields: [finalizedBy], references: [id])
 
   @@map("student_course_results")
-}
-
-model GradeScale {
-  id            String  @id @default(uuid()) @db.Uuid
-  gradeLetter   String  @map("grade_letter")
-  minPercentage Decimal @map("min_percentage") @db.Decimal(5, 2)
-  maxPercentage Decimal @map("max_percentage") @db.Decimal(5, 2)
-  gradePoint    Decimal @map("grade_point") @db.Decimal(3, 2)
-  displayOrder  Int     @default(0) @map("display_order")
-
-  @@map("grade_scales")
 }

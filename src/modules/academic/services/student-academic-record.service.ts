@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { SectionService } from './section.service';
-import { EnrollmentsService } from '../../coursesManagement/enrollments/services/enrollments.service';
+import { EnrollmentsService } from '../../courses-management/enrollments/services/enrollments.service';
 import { Prisma } from '../../../generated/prisma/client';
 import {
   ACADEMIC_SESSION_STATUS,
@@ -159,12 +159,11 @@ export class StudentAcademicRecordService {
         },
         select: { id: true },
       });
-      const enrollmentSummary =
-        await this.enrollmentsService.createEnrollments(
-          [record.id],
-          allocations.map((allocation) => allocation.id),
-          client,
-        );
+      const enrollmentSummary = await this.enrollmentsService.createEnrollments(
+        [record.id],
+        allocations.map((allocation) => allocation.id),
+        client,
+      );
 
       return {
         message: 'Student academic record created successfully',
