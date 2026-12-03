@@ -63,26 +63,38 @@ export class EnrollmentsService {
 
     return this.prisma.$transaction(
       async (tx) => {
-        const [record, allocation] = await Promise.all([
-          tx.studentAcademicRecord.findUnique({
-            where: { id: dto.studentAcademicRecordId },
-            select: { id: true, studentId: true },
-          }),
-          tx.courseAllocation.findUnique({
-            where: { id: dto.allocationId },
-            select: {
-              batchCourseAssignment: {
-                select: { courseId: true },
-              },
+        const allocation = await tx.courseAllocation.findUnique({
+          where: { id: dto.allocationId },
+          select: {
+            academicSessionId: true,
+            batchCourseAssignment: {
+              select: { courseId: true },
             },
-          }),
-        ]);
-
-        if (!record) {
-          throw new NotFoundException('Student academic record not found');
-        }
+          },
+        });
         if (!allocation) {
           throw new NotFoundException('Course allocation not found');
+        }
+
+        const record = await tx.studentAcademicRecord.findFirst({
+          where: {
+            studentId: dto.studentId,
+            academicSessionId: allocation.academicSessionId,
+          },
+          select: { id: true, studentId: true },
+        });
+        if (!record) {
+          throw new NotFoundException(
+            'Student academic record not found for the allocation academic session',
+          );
+        }
+        if (
+          dto.studentAcademicRecordId &&
+          dto.studentAcademicRecordId !== record.id
+        ) {
+          throw new BadRequestException(
+            'Student academic record does not match the student and allocation',
+          );
         }
 
         let attemptNumber = 1;
@@ -108,7 +120,7 @@ export class EnrollmentsService {
 
         return this.createInTransaction(
           {
-            studentAcademicRecordId: dto.studentAcademicRecordId,
+            studentAcademicRecordId: record.id,
             allocationId: dto.allocationId,
             courseId: allocation.batchCourseAssignment.courseId,
             isExtra,

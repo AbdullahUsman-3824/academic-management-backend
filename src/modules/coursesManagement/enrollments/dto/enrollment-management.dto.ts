@@ -7,11 +7,16 @@ import {
   MaxLength,
   Min,
   IsEnum,
+  IsOptional,
 } from 'class-validator';
 
 export class ManualEnrollmentDto {
   @IsUUID('4')
-  studentAcademicRecordId!: string;
+  studentId!: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  studentAcademicRecordId?: string;
 
   @IsUUID('4')
   allocationId!: string;

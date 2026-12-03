@@ -198,7 +198,7 @@ that course.
 
 ```json
 {
-  "studentAcademicRecordId": "dd9e6679-7425-40de-944b-e07fc1f90ae7",
+  "studentId": "dd9e6679-7425-40de-944b-e07fc1f90ae7",
   "allocationId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "enrollmentType": "EXTRA"
 }
@@ -206,9 +206,14 @@ that course.
 
 | Field                     | Type   | Required | Values              |
 | ------------------------- | ------ | -------- | ------------------- |
-| `studentAcademicRecordId` | UUID   | yes      | —                   |
+| `studentId`               | UUID   | yes      | —                   |
+| `studentAcademicRecordId` | UUID   | no       | Optional consistency check |
 | `allocationId`            | UUID   | yes      | —                   |
 | `enrollmentType`          | string | yes      | `EXTRA`, `REAPPEAR` |
+
+The academic record is resolved for the academic session associated with the
+allocation. If `studentAcademicRecordId` is also provided, it must identify
+that same record.
 
 **Response**
 
