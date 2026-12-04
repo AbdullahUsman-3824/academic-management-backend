@@ -7,13 +7,13 @@ import {
 import { PrismaService } from '../../../database/prisma.service';
 import { SectionService } from './section.service';
 import { EnrollmentsService } from '../../courses-management/enrollments/services/enrollments.service';
-import { Prisma } from '../../../generated/prisma/client';
 import {
-  ACADEMIC_SESSION_STATUS,
-  ALLOCATION_STATUS,
-  BATCH_STATUS,
-  STUDENT_RECORD_STATUS,
-} from '../../../common/constants/status.constants';
+  Prisma,
+  AcademicSessionStatus,
+  CourseAllocationStatus,
+  BatchStatus,
+  StudentAcademicRecordStatus,
+} from '../../../generated/prisma/client';
 
 type Db = Prisma.TransactionClient;
 
@@ -64,14 +64,14 @@ export class StudentAcademicRecordService {
       select: { id: true, status: true },
     });
     if (!batch) throw new NotFoundException('Batch not found');
-    if (batch.status !== BATCH_STATUS.ACTIVE) {
+    if (batch.status !== BatchStatus.ACTIVE) {
       throw new BadRequestException('Batch is not active');
     }
 
     // ── Resolve Academic Session ───────────────
     if (!academicSessionId) {
       const activeSession = await client.academicSession.findFirst({
-        where: { status: ACADEMIC_SESSION_STATUS.ACTIVE },
+        where: { status: AcademicSessionStatus.ACTIVE },
         select: { id: true },
         orderBy: { startDate: 'desc' },
       });
@@ -135,7 +135,7 @@ export class StudentAcademicRecordService {
           academicSessionId,
           semesterId: semester.id,
           sectionId: suggested.id,
-          status: STUDENT_RECORD_STATUS.ENROLLED,
+          status: StudentAcademicRecordStatus.ENROLLED,
         },
         include: {
           section: {
@@ -154,7 +154,7 @@ export class StudentAcademicRecordService {
         where: {
           sectionId: record.sectionId,
           academicSessionId: record.academicSessionId,
-          status: ALLOCATION_STATUS.ACTIVE,
+          status: CourseAllocationStatus.ACTIVE,
           batchCourseAssignment: { semesterId: record.semesterId },
         },
         select: { id: true },

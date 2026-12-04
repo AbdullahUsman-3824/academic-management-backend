@@ -110,7 +110,7 @@ model CourseEnrollment {
   courseResult          StudentCourseResult?
   studentMarks          StudentMark[]
 
-  @@unique([studentAcademicRecordId, allocationId])
+  @@unique([studentAcademicRecordId, allocationId]) 
   @@index([allocationId])
   @@map("course_enrollments")
 }

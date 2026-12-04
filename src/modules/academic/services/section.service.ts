@@ -5,8 +5,10 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
-import { Prisma } from '../../../generated/prisma/client';
-import { STUDENT_RECORD_STATUS } from '../../../common/constants/status.constants';
+import {
+  Prisma,
+  StudentAcademicRecordStatus,
+} from '../../../generated/prisma/client';
 import {
   CreateSectionDto,
   UpdateSectionDto,
@@ -134,7 +136,7 @@ export class SectionService {
     const where = {
       studentId: { in: dto.studentIds },
       batchId,
-      status: STUDENT_RECORD_STATUS.ENROLLED,
+      status: StudentAcademicRecordStatus.ENROLLED,
     };
 
     const enrolledCount = await this.prisma.studentAcademicRecord.count({
@@ -254,7 +256,7 @@ export class SectionService {
         const studentCount = await client.studentAcademicRecord.count({
           where: {
             sectionId: s.id,
-            status: STUDENT_RECORD_STATUS.ENROLLED,
+            status: StudentAcademicRecordStatus.ENROLLED,
           },
         });
         return { ...s, studentCount };

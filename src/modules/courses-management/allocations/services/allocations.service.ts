@@ -6,14 +6,14 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../../database/prisma.service';
-import { Prisma, StudentAcademicRecordStatus } from '../../../../generated/prisma/client';
 import {
-  ACADEMIC_SESSION_STATUS,
-  ALLOCATION_STATUS,
-  BATCH_STATUS,
-  COURSE_STATUS,
-  ENROLLMENT_STATUS,
-} from '../../../../common/constants/status.constants';
+  Prisma,
+  StudentAcademicRecordStatus,
+  AcademicSessionStatus,
+  CourseAllocationStatus,
+  BatchStatus,
+  CourseEnrollmentStatus,
+} from '../../../../generated/prisma/client';
 import { EnrollmentsService } from '../../enrollments/services/enrollments.service';
 import {
   BulkAllocationDto,
@@ -38,8 +38,10 @@ export class AllocationsService {
     const parsed = configured === undefined ? Number.NaN : Number(configured);
     this.maxAllocationsPerFaculty =
       Number.isInteger(parsed) && parsed >= 1 ? parsed : 8;
-    if (configured !== undefined &&
-      !(Number.isInteger(parsed) && parsed >= 1)) {
+    if (
+      configured !== undefined &&
+      !(Number.isInteger(parsed) && parsed >= 1)
+    ) {
       // Invalid configuration must not silently disable the workload safeguard.
       this.logger.warn(
         `Invalid MAX_ALLOCATIONS_PER_FACULTY_PER_SESSION="${configured}"; falling back to 8.`,
@@ -47,15 +49,17 @@ export class AllocationsService {
     }
   }
 
-  private async getActiveSessionOrThrow(client: TransactionClient | PrismaService) {
+  private async getActiveSessionOrThrow(
+    client: TransactionClient | PrismaService,
+  ) {
     const [session, activeCount] = await Promise.all([
       client.academicSession.findFirst({
-        where: { status: ACADEMIC_SESSION_STATUS.ACTIVE },
+        where: { status: AcademicSessionStatus.ACTIVE },
         orderBy: { startDate: 'desc' },
         select: { id: true, name: true, startDate: true, endDate: true },
       }),
       client.academicSession.count({
-        where: { status: ACADEMIC_SESSION_STATUS.ACTIVE },
+        where: { status: AcademicSessionStatus.ACTIVE },
       }),
     ]);
     if (!session) {
@@ -124,13 +128,14 @@ export class AllocationsService {
     if (!session) throw new NotFoundException('Academic session not found');
     if (!batch) throw new NotFoundException('Batch not found');
     if (!semester) throw new NotFoundException('Semester not found');
-    if (!section) throw new NotFoundException('Section not found in the selected batch');
+    if (!section)
+      throw new NotFoundException('Section not found in the selected batch');
 
     const assignments = await this.prisma.batchCourseAssignment.findMany({
       where: {
         batchId,
         semesterId: semester.id,
-        course: { status: COURSE_STATUS.ACTIVE },
+        course: { status: 'active' },
       },
       select: {
         id: true,
@@ -142,7 +147,7 @@ export class AllocationsService {
           where: {
             academicSessionId: session.id,
             sectionId: section.id,
-            status: ALLOCATION_STATUS.ACTIVE,
+            status: CourseAllocationStatus.ACTIVE,
             type: 'REGULAR',
           },
           select: {
@@ -160,7 +165,11 @@ export class AllocationsService {
     });
 
     return {
-      group: { batch: batch.name, semester: semester.number, section: section.name },
+      group: {
+        batch: batch.name,
+        semester: semester.number,
+        section: section.name,
+      },
       courses: assignments.map((assignment) => {
         const allocation = assignment.allocations[0];
         return {
@@ -191,7 +200,7 @@ export class AllocationsService {
     const session = await this.getActiveSessionOrThrow(this.prisma);
     const batches = await this.prisma.batch.findMany({
       where: {
-        status: BATCH_STATUS.ACTIVE,
+        status: BatchStatus.ACTIVE,
         currentSemesterId: { not: null },
       },
       select: {
@@ -199,7 +208,10 @@ export class AllocationsService {
         name: true,
         currentSemesterId: true,
         currentSemester: { select: { number: true } },
-        sections: { select: { id: true, name: true }, orderBy: { name: 'asc' } },
+        sections: {
+          select: { id: true, name: true },
+          orderBy: { name: 'asc' },
+        },
       },
       orderBy: { name: 'asc' },
     });
@@ -231,7 +243,7 @@ export class AllocationsService {
             courseAllocations: {
               where: {
                 academicSessionId: session.id,
-                status: ALLOCATION_STATUS.ACTIVE,
+                status: CourseAllocationStatus.ACTIVE,
                 type: 'REGULAR',
               },
             },
@@ -251,7 +263,8 @@ export class AllocationsService {
       designation: faculty.designation,
       workload: faculty._count.courseAllocations,
       maxWorkload: this.maxAllocationsPerFaculty,
-      atCapacity: faculty._count.courseAllocations >= this.maxAllocationsPerFaculty,
+      atCapacity:
+        faculty._count.courseAllocations >= this.maxAllocationsPerFaculty,
     }));
   }
 
@@ -294,7 +307,13 @@ export class AllocationsService {
         isCompulsory: true,
         semester: { select: { number: true } },
         course: {
-          select: { id: true, code: true, name: true, creditHours: true, status: true },
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            creditHours: true,
+            status: true,
+          },
         },
         allocations: {
           where: { sectionId: section.id, type: 'REGULAR' },
@@ -399,16 +418,20 @@ export class AllocationsService {
         `Assignment ${assignment.id} does not belong to batch ${context.section.batch.name}.`,
       );
     }
-    if (assignment.course.status !== COURSE_STATUS.ACTIVE) {
-      throw new BadRequestException(`Course ${assignment.course.code} is inactive.`);
+    if (assignment.course.status !== 'active') {
+      throw new BadRequestException(
+        `Course ${assignment.course.code} is inactive.`,
+      );
     }
     if (context.faculty.status !== this.facultyStatusActive) {
       throw new BadRequestException(
         `Faculty ${this.buildFullName(context.faculty.firstName, context.faculty.middleName, context.faculty.lastName)} is inactive.`,
       );
     }
-    if (context.section.batch.status !== BATCH_STATUS.ACTIVE) {
-      throw new BadRequestException(`Batch ${context.section.batch.name} is not active.`);
+    if (context.section.batch.status !== BatchStatus.ACTIVE) {
+      throw new BadRequestException(
+        `Batch ${context.section.batch.name} is not active.`,
+      );
     }
     if (
       !context.section.batch.currentSemesterId ||
@@ -424,7 +447,7 @@ export class AllocationsService {
       where: {
         facultyId: context.faculty.id,
         academicSessionId: context.session.id,
-        status: ALLOCATION_STATUS.ACTIVE,
+        status: CourseAllocationStatus.ACTIVE,
         type: 'REGULAR',
       },
     });
@@ -445,7 +468,7 @@ export class AllocationsService {
       },
       select: { id: true, status: true },
     });
-    if (existing?.status === ALLOCATION_STATUS.ACTIVE) {
+    if (existing?.status === CourseAllocationStatus.ACTIVE) {
       throw new ConflictException(
         `This course already has a teacher in this section for the current session.`,
       );
@@ -460,7 +483,7 @@ export class AllocationsService {
       allocation = await tx.courseAllocation.update({
         where: { id: existing.id },
         data: {
-          status: ALLOCATION_STATUS.ACTIVE,
+          status: CourseAllocationStatus.ACTIVE,
           facultyId: context.faculty.id,
         },
         select: { id: true, status: true },
@@ -475,7 +498,7 @@ export class AllocationsService {
             sectionId: context.section.id,
             academicSessionId: context.session.id,
             type: 'REGULAR',
-            status: ALLOCATION_STATUS.ACTIVE,
+            status: CourseAllocationStatus.ACTIVE,
           },
           select: { id: true, status: true },
         });
@@ -533,7 +556,9 @@ export class AllocationsService {
   }
 
   async create(dto: CreateAllocationDto, tx?: TransactionClient) {
-    const assignment = await (tx ?? this.prisma).batchCourseAssignment.findUnique({
+    const assignment = await (
+      tx ?? this.prisma
+    ).batchCourseAssignment.findUnique({
       where: { id: dto.batchCourseAssignmentId },
       select: {
         id: true,
@@ -545,7 +570,8 @@ export class AllocationsService {
         semester: { select: { id: true, number: true, maxCredits: true } },
       },
     });
-    if (!assignment) throw new NotFoundException('Batch course assignment not found');
+    if (!assignment)
+      throw new NotFoundException('Batch course assignment not found');
 
     const [section, faculty] = await Promise.all([
       (tx ?? this.prisma).section.findUnique({
@@ -579,7 +605,11 @@ export class AllocationsService {
 
     const run = async (client: TransactionClient) => {
       const session = await this.getActiveSessionOrThrow(client);
-      return this.createWithinTx(client, { session, section, faculty }, assignment);
+      return this.createWithinTx(
+        client,
+        { session, section, faculty },
+        assignment,
+      );
     };
     if (tx) return run(tx);
     return this.prisma.$transaction(run, this.getTransactionOptions());
@@ -642,7 +672,7 @@ export class AllocationsService {
         where: {
           facultyId: dto.facultyId,
           academicSessionId: session.id,
-          status: ALLOCATION_STATUS.ACTIVE,
+          status: CourseAllocationStatus.ACTIVE,
           type: 'REGULAR',
         },
       });
@@ -657,14 +687,14 @@ export class AllocationsService {
       });
       // Count inactive rows directly; active duplicates are still rejected by createWithinTx.
       const reactivateCount = existing.filter(
-        (row) => row.status === ALLOCATION_STATUS.INACTIVE,
+        (row) => row.status === CourseAllocationStatus.INACTIVE,
       ).length;
       const createCount =
         dto.assignmentIds.length -
         existing.filter(
           (row) =>
-            row.status === ALLOCATION_STATUS.ACTIVE ||
-            row.status === ALLOCATION_STATUS.INACTIVE,
+            row.status === CourseAllocationStatus.ACTIVE ||
+            row.status === CourseAllocationStatus.INACTIVE,
         ).length;
       if (
         activeLoad + reactivateCount + createCount >
@@ -696,8 +726,12 @@ export class AllocationsService {
         }
       }
 
-      const created = allocations.filter((allocation) => !allocation.reactivated).length;
-      const reactivated = allocations.filter((allocation) => allocation.reactivated).length;
+      const created = allocations.filter(
+        (allocation) => !allocation.reactivated,
+      ).length;
+      const reactivated = allocations.filter(
+        (allocation) => allocation.reactivated,
+      ).length;
       return {
         allocations,
         summary: {
@@ -733,13 +767,18 @@ export class AllocationsService {
           },
         },
       });
-      if (!allocation) throw new NotFoundException('Course allocation not found');
-      if (allocation.status !== ALLOCATION_STATUS.ACTIVE) {
-        throw new BadRequestException('Cannot change faculty for an inactive allocation');
+      if (!allocation)
+        throw new NotFoundException('Course allocation not found');
+      if (allocation.status !== CourseAllocationStatus.ACTIVE) {
+        throw new BadRequestException(
+          'Cannot change faculty for an inactive allocation',
+        );
       }
       const session = await this.getActiveSessionOrThrow(tx);
       if (allocation.academicSessionId !== session.id) {
-        throw new BadRequestException('Cannot edit an allocation from a past session');
+        throw new BadRequestException(
+          'Cannot edit an allocation from a past session',
+        );
       }
 
       const faculty = await tx.faculty.findUnique({
@@ -776,7 +815,7 @@ export class AllocationsService {
         where: {
           facultyId: dto.facultyId,
           academicSessionId: session.id,
-          status: ALLOCATION_STATUS.ACTIVE,
+          status: CourseAllocationStatus.ACTIVE,
           type: 'REGULAR',
         },
       });
@@ -822,8 +861,9 @@ export class AllocationsService {
           status: true,
         },
       });
-      if (!allocation) throw new NotFoundException('Course allocation not found');
-      if (allocation.status !== ALLOCATION_STATUS.ACTIVE) {
+      if (!allocation)
+        throw new NotFoundException('Course allocation not found');
+      if (allocation.status !== CourseAllocationStatus.ACTIVE) {
         throw new BadRequestException('Allocation is already inactive');
       }
       const session = await this.getActiveSessionOrThrow(tx);
@@ -852,7 +892,7 @@ export class AllocationsService {
 
       await tx.courseAllocation.update({
         where: { id },
-        data: { status: ALLOCATION_STATUS.INACTIVE },
+        data: { status: CourseAllocationStatus.INACTIVE },
       });
       const otherActive = await tx.courseAllocation.findFirst({
         where: {
@@ -860,7 +900,7 @@ export class AllocationsService {
           batchCourseAssignmentId: allocation.batchCourseAssignmentId,
           sectionId: allocation.sectionId,
           academicSessionId: allocation.academicSessionId,
-          status: ALLOCATION_STATUS.ACTIVE,
+          status: CourseAllocationStatus.ACTIVE,
           type: 'REGULAR',
         },
         select: { id: true },
@@ -870,10 +910,10 @@ export class AllocationsService {
         const dropped = await tx.courseEnrollment.updateMany({
           where: {
             allocationId: id,
-            status: ENROLLMENT_STATUS.ENROLLED,
+            status: CourseEnrollmentStatus.ENROLLED,
           },
           data: {
-            status: ENROLLMENT_STATUS.DROPPED,
+            status: CourseEnrollmentStatus.DROPPED,
             droppedAt: new Date(),
           },
         });
@@ -961,5 +1001,4 @@ export class AllocationsService {
       })),
     };
   }
-
 }

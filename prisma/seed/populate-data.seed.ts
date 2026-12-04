@@ -2,6 +2,10 @@ import { PrismaClient } from '../../src/generated/prisma/client';
 type Course = Awaited<ReturnType<PrismaClient['course']['create']>>;
 type Faculty = Awaited<ReturnType<PrismaClient['faculty']['create']>>;
 import * as argon2 from 'argon2';
+import {
+  CourseAllocationStatus,
+  CourseEnrollmentStatus,
+} from '../../src/generated/prisma/enums';
 
 // Pakistani Names
 const pakistaniMaleFirstNames = [
@@ -503,7 +507,7 @@ export async function populateRealData(prismaInstance: PrismaClient) {
                 facultyId: faculty.id,
                 sectionId: section.id,
                 academicSessionId: currentSession.id,
-                status: 'active',
+                status: CourseAllocationStatus.ACTIVE,
               },
             });
             allocationCount++;
@@ -635,7 +639,7 @@ export async function populateRealData(prismaInstance: PrismaClient) {
                 data: {
                   studentAcademicRecordId: academicRecord.id,
                   allocationId: allocation.id,
-                  status: 'enrolled',
+                  status: CourseEnrollmentStatus.ENROLLED,
                   isExtra: false,
                 },
               });

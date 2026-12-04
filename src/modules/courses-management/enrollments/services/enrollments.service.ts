@@ -17,11 +17,10 @@ import {
   SyncEnrollmentsDto,
 } from '../dto/enrollment-management.dto';
 import {
-  ACADEMIC_SESSION_STATUS,
-  ALLOCATION_STATUS,
-  ENROLLMENT_STATUS,
-} from '../../../../common/constants/status.constants';
-import { CourseEnrollmentStatus } from '../../../../generated/prisma/enums';
+  CourseEnrollmentStatus,
+  CourseAllocationStatus,
+  AcademicSessionStatus,
+} from '../../../../generated/prisma/enums';
 
 interface EnrollmentCreationOptions {
   adminOverride?: boolean;
@@ -131,8 +130,8 @@ export class EnrollmentsService {
             allowSectionMismatch: true,
             attemptNumber,
             status: isReappear
-              ? ENROLLMENT_STATUS.REAPPEAR
-              : ENROLLMENT_STATUS.ENROLLED,
+              ? CourseEnrollmentStatus.REAPPEAR
+              : CourseEnrollmentStatus.ENROLLED,
           },
         );
       },
@@ -158,7 +157,7 @@ export class EnrollmentsService {
           where: {
             academicSessionId: dto.academicSessionId,
             sectionId: dto.sectionId,
-            status: ALLOCATION_STATUS.ACTIVE,
+            status: CourseAllocationStatus.ACTIVE,
             batchCourseAssignment: {
               semester: { number: dto.semesterNumber },
             },
@@ -202,7 +201,7 @@ export class EnrollmentsService {
           missing.push({
             studentAcademicRecordId: recordId,
             allocationId,
-            status: ENROLLMENT_STATUS.ENROLLED,
+            status: CourseEnrollmentStatus.ENROLLED,
             isExtra: false,
           });
         }
@@ -322,13 +321,13 @@ export class EnrollmentsService {
         : [];
 
     for (const group of groupedEnrollments) {
-      if (group.status === ENROLLMENT_STATUS.DROPPED) continue;
+      if (group.status === CourseEnrollmentStatus.DROPPED) continue;
 
       const courseId = courseIdByAllocationId.get(group.allocationId);
       const courseSummary = courseId ? countsByCourse.get(courseId) : undefined;
       if (!courseSummary) continue;
 
-      if (group.status === ENROLLMENT_STATUS.REAPPEAR) {
+      if (group.status === CourseEnrollmentStatus.REAPPEAR) {
         courseSummary.counts.reappear += group._count._all;
       } else if (group.isExtra) {
         courseSummary.counts.extra += group._count._all;
@@ -456,12 +455,12 @@ export class EnrollmentsService {
       if (!enrollment) {
         throw new NotFoundException('Enrollment not found');
       }
-      if (enrollment.status === ENROLLMENT_STATUS.DROPPED) {
+      if (enrollment.status === CourseEnrollmentStatus.DROPPED) {
         throw new ConflictException('Enrollment has already been dropped');
       }
       if (
-        enrollment.status !== ENROLLMENT_STATUS.ENROLLED &&
-        enrollment.status !== ENROLLMENT_STATUS.REAPPEAR
+        enrollment.status !== CourseEnrollmentStatus.ENROLLED &&
+        enrollment.status !== CourseEnrollmentStatus.REAPPEAR
       ) {
         throw new BadRequestException(
           `Cannot drop an enrollment with status "${enrollment.status}"`,
@@ -477,11 +476,14 @@ export class EnrollmentsService {
         where: {
           id,
           status: {
-            in: [ENROLLMENT_STATUS.ENROLLED, ENROLLMENT_STATUS.REAPPEAR],
+            in: [
+              CourseEnrollmentStatus.ENROLLED,
+              CourseEnrollmentStatus.REAPPEAR,
+            ],
           },
         },
         data: {
-          status: ENROLLMENT_STATUS.DROPPED,
+          status: CourseEnrollmentStatus.DROPPED,
           droppedAt: new Date(),
           droppedReason: reason,
         },
@@ -592,7 +594,7 @@ export class EnrollmentsService {
       );
 
       for (const allocation of orderedAllocations) {
-        if (allocation.status !== ALLOCATION_STATUS.ACTIVE) {
+        if (allocation.status !== CourseAllocationStatus.ACTIVE) {
           throw new BadRequestException(
             `Course allocation ${allocation.id} is not active`,
           );
@@ -634,7 +636,7 @@ export class EnrollmentsService {
 
       const creditLoad = new Map<string, number>();
       for (const e of existingEnrollments) {
-        if (e.status === ENROLLMENT_STATUS.DROPPED) continue;
+        if (e.status === CourseEnrollmentStatus.DROPPED) continue;
         const current = creditLoad.get(e.studentAcademicRecordId) ?? 0;
         creditLoad.set(
           e.studentAcademicRecordId,
@@ -667,7 +669,7 @@ export class EnrollmentsService {
           data.push({
             studentAcademicRecordId: record.id,
             allocationId: allocation.id,
-            status: ENROLLMENT_STATUS.ENROLLED,
+            status: CourseEnrollmentStatus.ENROLLED,
             isExtra: false,
           });
           creditLoad.set(record.id, currentCredits + courseCreditHours);
@@ -861,7 +863,7 @@ export class EnrollmentsService {
     const enrollments = await prisma.courseEnrollment.findMany({
       where: {
         studentAcademicRecordId,
-        status: { not: ENROLLMENT_STATUS.DROPPED },
+        status: { not: CourseEnrollmentStatus.DROPPED },
       },
       select: {
         allocation: {
@@ -895,7 +897,7 @@ export class EnrollmentsService {
 
     if (!studentAcademicRecordId && dto.studentId) {
       const activeSession = await prisma.academicSession.findFirst({
-        where: { status: ACADEMIC_SESSION_STATUS.ACTIVE },
+        where: { status: AcademicSessionStatus.ACTIVE },
         orderBy: { startDate: 'desc' },
       });
 
@@ -968,7 +970,7 @@ export class EnrollmentsService {
     if (!allocation) {
       throw new NotFoundException('Course allocation not found');
     }
-    if (allocation.status !== ALLOCATION_STATUS.ACTIVE) {
+    if (allocation.status !== CourseAllocationStatus.ACTIVE) {
       throw new BadRequestException('Selected allocation is not active');
     }
     if (allocation.batchCourseAssignment.courseId !== dto.courseId) {
@@ -1007,7 +1009,7 @@ export class EnrollmentsService {
           studentAcademicRecordId,
           isExtra: dto.isExtra ?? false,
           allocationId: dto.allocationId,
-          status: options.status ?? ENROLLMENT_STATUS.ENROLLED,
+          status: options.status ?? CourseEnrollmentStatus.ENROLLED,
           ...(options.attemptNumber !== undefined && {
             attemptNumber: options.attemptNumber,
           }),
@@ -1068,8 +1070,8 @@ export class EnrollmentsService {
 
     const academicSessions = [...sessions].sort((left, right) => {
       const activeDifference =
-        Number(right.status === ACADEMIC_SESSION_STATUS.ACTIVE) -
-        Number(left.status === ACADEMIC_SESSION_STATUS.ACTIVE);
+        Number(right.status === AcademicSessionStatus.ACTIVE) -
+        Number(left.status === AcademicSessionStatus.ACTIVE);
       return (
         activeDifference || right.startDate.getTime() - left.startDate.getTime()
       );
@@ -1082,7 +1084,7 @@ export class EnrollmentsService {
       }
     } else if (!allSessions) {
       selectedAcademicSessionId = academicSessions.find(
-        (s) => s.status === ACADEMIC_SESSION_STATUS.ACTIVE,
+        (s) => s.status === AcademicSessionStatus.ACTIVE,
       )?.id;
       if (!selectedAcademicSessionId) {
         throw new BadRequestException(
@@ -1125,8 +1127,8 @@ export class EnrollmentsService {
     status: CourseEnrollmentStatus,
     isExtra: boolean,
   ): 'regular' | 'extra' | 'reappear' | 'dropped' {
-    if (status === ENROLLMENT_STATUS.DROPPED) return 'dropped';
-    if (status === ENROLLMENT_STATUS.REAPPEAR) return 'reappear';
+    if (status === CourseEnrollmentStatus.DROPPED) return 'dropped';
+    if (status === CourseEnrollmentStatus.REAPPEAR) return 'reappear';
     return isExtra ? 'extra' : 'regular';
   }
 
@@ -1181,9 +1183,10 @@ export class EnrollmentsService {
       type?: 'regular' | 'extra' | 'reappear',
     ): Prisma.CourseEnrollmentWhereInput => {
       if (type === 'regular')
-        return { isExtra: false, status: ENROLLMENT_STATUS.ENROLLED };
+        return { isExtra: false, status: CourseEnrollmentStatus.ENROLLED };
       if (type === 'extra') return { isExtra: true };
-      if (type === 'reappear') return { status: ENROLLMENT_STATUS.REAPPEAR };
+      if (type === 'reappear')
+        return { status: CourseEnrollmentStatus.REAPPEAR };
       return {};
     };
 

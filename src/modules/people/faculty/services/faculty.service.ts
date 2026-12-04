@@ -14,9 +14,9 @@ import { UpdateFacultyStatusDto } from '../dto/update-faculty-status.dto';
 import { ROLES } from '../../../../common/constants/roles';
 import { Prisma } from '../../../../generated/prisma/client';
 import {
-  ALLOCATION_STATUS,
-  ENROLLMENT_STATUS,
-} from '../../../../common/constants/status.constants';
+  CourseAllocationStatus,
+  CourseEnrollmentStatus,
+} from '../../../../generated/prisma/enums';
 import type {
   FacultyDetail,
   PaginatedFaculty,
@@ -312,7 +312,7 @@ export class FacultyService {
 
     // Check if faculty has any active allocations
     const allocations = await this.prisma.courseAllocation.count({
-      where: { facultyId: id, status: ALLOCATION_STATUS.ACTIVE },
+      where: { facultyId: id, status: CourseAllocationStatus.ACTIVE },
     });
 
     if (allocations > 0) {
@@ -341,7 +341,7 @@ export class FacultyService {
 
     const where: Prisma.CourseAllocationWhereInput = {
       facultyId: id,
-      status: ALLOCATION_STATUS.ACTIVE,
+      status: CourseAllocationStatus.ACTIVE,
     };
 
     if (academicSessionId) {
@@ -411,7 +411,7 @@ export class FacultyService {
           { allocationId, isExtra: false },
           { allocationId, isExtra: true },
         ],
-        status: ENROLLMENT_STATUS.ENROLLED,
+        status: CourseEnrollmentStatus.ENROLLED,
       },
     });
 
@@ -440,7 +440,7 @@ export class FacultyService {
           { allocationId, isExtra: false },
           { allocationId, isExtra: true },
         ],
-        status: ENROLLMENT_STATUS.ENROLLED,
+        status: CourseEnrollmentStatus.ENROLLED,
       },
       include: {
         studentAcademicRecord: {

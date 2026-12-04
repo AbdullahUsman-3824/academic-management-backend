@@ -15,7 +15,7 @@ import { QueryStudentsDto } from '../dto/query-students.dto';
 import { QueryStudentMarksDto } from '../dto/query-student-marks.dto';
 import { StudentStatus } from '../enums/student-status.enum';
 import { ROLES } from '../../../../common/constants/roles';
-import { ENROLLMENT_STATUS } from '../../../../common/constants/status.constants';
+import { CourseEnrollmentStatus } from '../../../../generated/prisma/enums';
 import type {
   StudentDetail,
   StudentListItem,
@@ -1005,7 +1005,7 @@ export class StudentsService {
     const enrollments = await this.prisma.courseEnrollment.findMany({
       where: {
         studentAcademicRecordId,
-        status: ENROLLMENT_STATUS.ENROLLED,
+        status: CourseEnrollmentStatus.ENROLLED,
       },
       select: {
         allocation: {
@@ -1069,7 +1069,7 @@ export class StudentsService {
     const enrollments = await this.prisma.courseEnrollment.findMany({
       where: {
         studentAcademicRecordId,
-        status: ENROLLMENT_STATUS.ENROLLED,
+        status: CourseEnrollmentStatus.ENROLLED,
       },
       select: {
         allocation: {

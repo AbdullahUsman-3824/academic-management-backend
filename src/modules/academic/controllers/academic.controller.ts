@@ -11,7 +11,7 @@ import { AcademicService } from '../services/academic.service';
 import { SemesterService } from '../services/semester.service';
 import { AcademicSetupDto } from '../dto/academic-setup.dto';
 import { PrismaService } from '../../../database/prisma.service';
-import { ACADEMIC_SESSION_STATUS } from '../../../common/constants/status.constants';
+import { AcademicSessionStatus } from '../../../generated/prisma/enums';
 
 @Controller('academics')
 export class AcademicController {
@@ -60,7 +60,7 @@ export class AcademicController {
       where: {
         sectionId: id,
         academicSession: {
-          status: ACADEMIC_SESSION_STATUS.ACTIVE,
+          status: AcademicSessionStatus.ACTIVE,
         },
       },
       select: {

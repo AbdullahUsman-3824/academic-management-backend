@@ -5,7 +5,10 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../../database/prisma.service';
-import { Prisma } from '../../../../generated/prisma/client';
+import {
+  Prisma,
+  CourseEnrollmentStatus,
+} from '../../../../generated/prisma/client';
 import {
   CreateAssessmentDto,
   UpdateAssessmentDto,
@@ -14,7 +17,6 @@ import {
   BulkMarkEntryDto,
   UpdateStudentMarkDto,
 } from '../dto/student-marks.dto';
-import { ENROLLMENT_STATUS } from '../../../../common/constants/status.constants';
 
 @Injectable()
 export class AssessmentService {
@@ -414,7 +416,7 @@ export class AssessmentService {
       where: {
         allocationId,
         studentAcademicRecord: { studentId },
-        status: ENROLLMENT_STATUS.ENROLLED,
+        status: CourseEnrollmentStatus.ENROLLED,
       },
     });
     if (!enrollment) {
@@ -439,7 +441,7 @@ export class AssessmentService {
     }
 
     const enrollments = await this.prisma.courseEnrollment.findMany({
-      where: { allocationId, status: ENROLLMENT_STATUS.ENROLLED },
+      where: { allocationId, status: CourseEnrollmentStatus.ENROLLED },
       include: {
         studentAcademicRecord: {
           include: {
