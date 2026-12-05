@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import * as argon2 from 'argon2';
 import { PrismaService } from '../../database/prisma.service';
-import { Prisma, User } from '../../generated/prisma/client.js';
+import { Prisma, User, Role } from '../../generated/prisma/client.js';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { SafeUser } from '../../common/types/user';
@@ -44,10 +44,11 @@ export class UserService {
     });
   }
 
-  async findAll(): Promise<SafeUser[]> {
+  async findAll(): Promise<(Omit<User, 'passwordHash'> & { role: Role | null })[]> {
     return this.prisma.user.findMany({
       orderBy: { createdAt: 'desc' },
       omit: { passwordHash: true },
+      include: { role: true },
     });
   }
 

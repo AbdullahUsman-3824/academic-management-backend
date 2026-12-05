@@ -28,6 +28,8 @@ model Student {
   user            User                    @relation(fields: [userId], references: [id])
   batch           Batch                   @relation(fields: [batchId], references: [id])
   academicRecords StudentAcademicRecord[]
+  feeRecords      StudentFeeRecord[]      @relation("StudentFeeRecords")
+  scholarships    Scholarship[]           @relation("StudentScholarships")
 
   @@index([batchId])
   @@index([status])

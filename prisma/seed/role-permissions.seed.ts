@@ -37,7 +37,10 @@ export async function seedRolePermissions(prisma: PrismaClient) {
     count++;
   }
 
-  // Everyone else gets their mapped subset
+  // Everyone else gets their mapped subset. The map is the source of truth for
+  // these roles, so any previously-granted permission that is no longer listed
+  // is revoked (e.g. removing student:read from the student role). Admin is
+  // intentionally never pruned — it always holds every permission.
   for (const [roleName, permissionNames] of Object.entries(
     ROLE_PERMISSION_MAP,
   )) {
@@ -48,6 +51,18 @@ export async function seedRolePermissions(prisma: PrismaClient) {
         `Role "${roleName}" not found — did seedRoles run first?`,
       );
     }
+
+    const desiredPermissionIds = permissionNames
+      .map((permName) => permissionByName.get(permName)?.id)
+      .filter((id): id is string => Boolean(id));
+
+    // Revoke stale grants for this managed role.
+    await prisma.rolePermission.deleteMany({
+      where: {
+        roleId: role.id,
+        permissionId: { notIn: desiredPermissionIds },
+      },
+    });
 
     for (const permName of permissionNames) {
       const perm = permissionByName.get(permName);

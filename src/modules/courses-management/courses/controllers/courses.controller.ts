@@ -16,12 +16,15 @@ import { CreateCourseDto } from '../dto/create-course.dto';
 import { UpdateCourseDto } from '../dto/update-course.dto';
 import { UpdateCourseStatusDto } from '../dto/update-course-status.dto';
 import { QueryCoursesDto } from '../dto/query-courses.dto';
+import { RequirePermission } from '../../../../common/decorators/require-permission.decorator';
+import { PERMISSIONS } from '../../../../common/constants/permissions';
 
 @Controller('courses')
 export class CoursesController {
   constructor(private readonly coursesService: CoursesService) {}
 
   // Create Course
+  @RequirePermission(PERMISSIONS.COURSE_CREATE)
   @Post()
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateCourseDto) {
@@ -34,6 +37,7 @@ export class CoursesController {
   }
 
   // Get All Courses
+  @RequirePermission(PERMISSIONS.COURSE_READ)
   @Get()
   async findAll(@Query() query: QueryCoursesDto) {
     const result = await this.coursesService.findAll(query);
@@ -45,6 +49,7 @@ export class CoursesController {
   }
 
   // Get Course By ID
+  @RequirePermission(PERMISSIONS.COURSE_READ)
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.coursesService.findOne(id);
@@ -52,6 +57,7 @@ export class CoursesController {
   }
 
   // Update Course
+  @RequirePermission(PERMISSIONS.COURSE_UPDATE)
   @Patch(':id')
   async update(
     @Param('id', ParseUUIDPipe) id: string,
@@ -66,6 +72,7 @@ export class CoursesController {
   }
 
   // Update Course Status
+  @RequirePermission(PERMISSIONS.COURSE_UPDATE)
   @Patch(':id/status')
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
@@ -80,6 +87,7 @@ export class CoursesController {
   }
 
   // Delete Course
+  @RequirePermission(PERMISSIONS.COURSE_DELETE)
   @Delete(':id')
   async remove(@Param('id', ParseUUIDPipe) id: string) {
     await this.coursesService.remove(id);

@@ -1,0 +1,308 @@
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
+import { PrismaService } from '../../../database/prisma.service';
+import { Prisma, PaymentRecord } from '../../../generated/prisma/client';
+import {
+  PaymentMethod,
+  PaymentStatus,
+  VoucherStatus,
+  InstallmentStatus,
+  FeeRecordStatus,
+} from '../../../generated/prisma/enums';
+import { RecordPaymentDto } from './dto/record-payment.dto';
+import { QueryPaymentsDto } from './dto/query-payments.dto';
+import { amountToPaisa, paisaToAmount } from '../common/money.util';
+import { auditEntry } from '../common/audit.util';
+
+type Tx = Prisma.TransactionClient;
+
+function deriveStatus(
+  paidPaisa: number,
+  payablePaisa: number,
+): FeeRecordStatus {
+  if (paidPaisa <= 0) return FeeRecordStatus.PENDING;
+  if (paidPaisa >= payablePaisa) return FeeRecordStatus.PAID;
+  return FeeRecordStatus.PARTIAL;
+}
+
+@Injectable()
+export class PaymentsService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * Apply (sign = +1) or roll back (sign = -1) a VERIFIED payment's amount to
+   * the installment, the fee record, and — if fully settled — the voucher.
+   */
+  private async settle(
+    tx: Tx,
+    payment: {
+      id: string;
+      studentFeeRecordId: string;
+      installmentId: string | null;
+      voucherId: string | null;
+      amount: Prisma.Decimal | string | number;
+    },
+    sign: 1 | -1,
+  ) {
+    const delta = amountToPaisa(payment.amount) * sign;
+
+    let installmentFullyPaid = false;
+    if (payment.installmentId) {
+      const inst = await tx.feeInstallment.findUnique({
+        where: { id: payment.installmentId },
+      });
+      if (inst) {
+        const newPaid = Math.max(0, amountToPaisa(inst.paidAmount) + delta);
+        const payable =
+          amountToPaisa(inst.amount) + amountToPaisa(inst.fineAmount);
+        const status: InstallmentStatus =
+          newPaid <= 0
+            ? InstallmentStatus.PENDING
+            : newPaid >= payable
+              ? InstallmentStatus.PAID
+              : InstallmentStatus.PARTIAL;
+        installmentFullyPaid = status === InstallmentStatus.PAID;
+        await tx.feeInstallment.update({
+          where: { id: inst.id },
+          data: { paidAmount: paisaToAmount(newPaid), status },
+        });
+      }
+    }
+
+    const rec = await tx.studentFeeRecord.findUnique({
+      where: { id: payment.studentFeeRecordId },
+    });
+    let recordFullyPaid = false;
+    if (rec) {
+      const newPaid = Math.max(0, amountToPaisa(rec.paidAmount) + delta);
+      const payable =
+        amountToPaisa(rec.netAmount) + amountToPaisa(rec.fineAmount);
+      const status = deriveStatus(newPaid, payable);
+      recordFullyPaid = status === FeeRecordStatus.PAID;
+      await tx.studentFeeRecord.update({
+        where: { id: rec.id },
+        data: { paidAmount: paisaToAmount(newPaid), status },
+      });
+    }
+
+    if (payment.voucherId) {
+      const voucher = await tx.feeVoucher.findUnique({
+        where: { id: payment.voucherId },
+      });
+      if (voucher && voucher.status === VoucherStatus.ISSUED) {
+        const settled = payment.installmentId
+          ? installmentFullyPaid
+          : recordFullyPaid;
+        if (sign === 1 && settled) {
+          await tx.feeVoucher.update({
+            where: { id: voucher.id },
+            data: { status: VoucherStatus.PAID },
+          });
+        }
+      }
+    }
+  }
+
+  async record(dto: RecordPaymentDto, actorId?: string): Promise<PaymentRecord> {
+    return this.prisma.$transaction(async (tx) => {
+      const record = await tx.studentFeeRecord.findUnique({
+        where: { id: dto.studentFeeRecordId },
+        include: { installments: true },
+      });
+      if (!record) throw new NotFoundException('Fee record not found');
+      if (record.status === FeeRecordStatus.CANCELLED) {
+        throw new BadRequestException('Fee record is cancelled');
+      }
+
+      let effectiveInstallmentId: string | null = dto.installmentId ?? null;
+
+      if (dto.voucherId) {
+        const voucher = await tx.feeVoucher.findUnique({
+          where: { id: dto.voucherId },
+        });
+        if (!voucher || voucher.studentFeeRecordId !== record.id) {
+          throw new BadRequestException('Voucher does not belong to this fee record');
+        }
+        if (voucher.status !== VoucherStatus.ISSUED) {
+          throw new BadRequestException('This challan is not payable');
+        }
+        effectiveInstallmentId = effectiveInstallmentId ?? voucher.installmentId;
+      }
+
+      if (effectiveInstallmentId) {
+        const inst = record.installments.find((i) => i.id === effectiveInstallmentId);
+        if (!inst) {
+          throw new BadRequestException('Installment does not belong to this fee record');
+        }
+        if (inst.status === InstallmentStatus.PAID) {
+          throw new BadRequestException('That installment is already paid');
+        }
+      }
+
+      // Over-payment guard against the effective target's remaining balance.
+      const amountPaisa = amountToPaisa(dto.amount);
+      let remainingPaisa: number;
+      if (effectiveInstallmentId) {
+        const inst = record.installments.find((i) => i.id === effectiveInstallmentId)!;
+        remainingPaisa =
+          amountToPaisa(inst.amount) +
+          amountToPaisa(inst.fineAmount) -
+          amountToPaisa(inst.paidAmount);
+      } else {
+        remainingPaisa =
+          amountToPaisa(record.netAmount) +
+          amountToPaisa(record.fineAmount) -
+          amountToPaisa(record.paidAmount);
+      }
+      if (amountPaisa > remainingPaisa) {
+        throw new BadRequestException(
+          `Payment exceeds the remaining due (${paisaToAmount(Math.max(0, remainingPaisa))} PKR)`,
+        );
+      }
+
+      const initialStatus =
+        dto.method === PaymentMethod.CASH
+          ? PaymentStatus.VERIFIED
+          : PaymentStatus.PENDING;
+
+      const payment = await tx.paymentRecord.create({
+        data: {
+          studentFeeRecordId: record.id,
+          voucherId: dto.voucherId ?? null,
+          installmentId: effectiveInstallmentId,
+          amount: dto.amount,
+          method: dto.method,
+          transactionRef: dto.transactionRef,
+          bankName: dto.bankName,
+          paidAt: new Date(dto.paidAt),
+          receivedById: actorId as string,
+          status: initialStatus,
+          remarks: dto.remarks,
+        },
+      });
+
+      if (initialStatus === PaymentStatus.VERIFIED) {
+        await this.settle(tx, payment, 1);
+      }
+
+      await tx.auditLog.create({
+        data: auditEntry({
+          entity: 'PaymentRecord',
+          entityId: payment.id,
+          action: initialStatus === PaymentStatus.VERIFIED ? 'record_verified' : 'record',
+          actorId,
+          amount: dto.amount,
+          afterJson: { method: dto.method, status: initialStatus },
+        }),
+      });
+
+      return payment;
+    });
+  }
+
+  async verify(id: string, actorId?: string): Promise<PaymentRecord> {
+    return this.transition(id, PaymentStatus.PENDING, PaymentStatus.VERIFIED, actorId, 'verify', 1);
+  }
+
+  async reject(id: string, actorId?: string): Promise<PaymentRecord> {
+    return this.transition(id, PaymentStatus.PENDING, PaymentStatus.REJECTED, actorId, 'reject', null);
+  }
+
+  async reverse(id: string, actorId?: string): Promise<PaymentRecord> {
+    return this.transition(id, PaymentStatus.VERIFIED, PaymentStatus.REVERSED, actorId, 'reverse', -1);
+  }
+
+  private async transition(
+    id: string,
+    from: PaymentStatus,
+    to: PaymentStatus,
+    actorId: string | undefined,
+    action: string,
+    sign: 1 | -1 | null,
+  ): Promise<PaymentRecord> {
+    return this.prisma.$transaction(async (tx) => {
+      const payment = await tx.paymentRecord.findUnique({ where: { id } });
+      if (!payment) throw new NotFoundException('Payment not found');
+      if (payment.status !== from) {
+        throw new BadRequestException(
+          `Cannot ${action} a ${payment.status.toLowerCase()} payment`,
+        );
+      }
+
+      const updated = await tx.paymentRecord.update({
+        where: { id },
+        data: { status: to },
+      });
+
+      if (sign) await this.settle(tx, updated, sign);
+
+      await tx.auditLog.create({
+        data: auditEntry({
+          entity: 'PaymentRecord',
+          entityId: payment.id,
+          action,
+          actorId,
+          amount: payment.amount.toString(),
+          afterJson: { status: to },
+        }),
+      });
+
+      return updated;
+    });
+  }
+
+  async findAll(query: QueryPaymentsDto) {
+    const page = Math.max(1, query.page ?? 1);
+    const limit = Math.min(100, Math.max(1, query.limit ?? 20));
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.PaymentRecordWhereInput = {
+      ...(query.studentFeeRecordId && { studentFeeRecordId: query.studentFeeRecordId }),
+      ...(query.voucherId && { voucherId: query.voucherId }),
+      ...(query.installmentId && { installmentId: query.installmentId }),
+      ...(query.status && { status: query.status }),
+    };
+
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.paymentRecord.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          studentFeeRecord: {
+            select: { id: true, student: { select: { id: true, stdRegNumber: true, firstName: true, lastName: true } } },
+          },
+          voucher: { select: { id: true, voucherNo: true } },
+          installment: { select: { id: true, sequence: true } },
+          receivedBy: { select: { username: true } },
+        },
+      }),
+      this.prisma.paymentRecord.count({ where }),
+    ]);
+
+    return {
+      data,
+      meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
+    };
+  }
+
+  async findOne(id: string) {
+    const payment = await this.prisma.paymentRecord.findUnique({
+      where: { id },
+      include: {
+        studentFeeRecord: {
+          select: { id: true, student: { select: { id: true, stdRegNumber: true, firstName: true, lastName: true } } },
+        },
+        voucher: { select: { id: true, voucherNo: true } },
+        installment: { select: { id: true, sequence: true } },
+        receivedBy: { select: { username: true } },
+      },
+    });
+    if (!payment) throw new NotFoundException('Payment not found');
+    return payment;
+  }
+}

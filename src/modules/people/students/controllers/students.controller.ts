@@ -25,6 +25,8 @@ import { UpdateStudentStatusDto } from '../dto/update-student-status.dto';
 import { QueryStudentsDto } from '../dto/query-students.dto';
 import { QueryStudentMarksDto } from '../dto/query-student-marks.dto';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
+import { RequirePermission } from '../../../../common/decorators/require-permission.decorator';
+import { PERMISSIONS } from '../../../../common/constants/permissions';
 import type { SafeUser } from '../../../../common/types/user';
 import { CurrentUser } from '../../../../common/decorators/current-user.decorator';
 
@@ -37,6 +39,7 @@ export class StudentsController {
   ) {}
 
   // Create Student
+  @RequirePermission(PERMISSIONS.STUDENT_CREATE)
   @Post()
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateStudentDto) {
@@ -49,6 +52,7 @@ export class StudentsController {
   }
 
   // Bulk Enroll Students
+  @RequirePermission(PERMISSIONS.STUDENT_CREATE)
   @Post('bulk')
   @UseInterceptors(
     FileInterceptor('file', {
@@ -78,6 +82,7 @@ export class StudentsController {
   }
 
   // Get All Students
+  @RequirePermission(PERMISSIONS.STUDENT_READ)
   @Get()
   async findAll(@Query() query: QueryStudentsDto) {
     const result = await this.studentsService.list(query);
@@ -89,6 +94,7 @@ export class StudentsController {
   }
 
   // Get Student Options
+  @RequirePermission(PERMISSIONS.STUDENT_READ)
   @Get('options')
   async getStudentOptions() {
     const data = await this.studentsService.listOptions();
@@ -96,6 +102,7 @@ export class StudentsController {
   }
 
   // Download Bulk Enrollment Template
+  @RequirePermission(PERMISSIONS.STUDENT_CREATE)
   @Get('bulk/template')
   async downloadTemplate(@Res() res: Response) {
     const buffer = await this.studentsService.getBulkTemplate();
@@ -112,6 +119,7 @@ export class StudentsController {
   }
 
   // Get My Student Info
+  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me')
   async getMe(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMe(user.id);
@@ -119,6 +127,7 @@ export class StudentsController {
   }
 
   // Get My Dashboard
+  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me/dashboard')
   async getMyDashboard(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyDashboard(user.id);
@@ -126,6 +135,7 @@ export class StudentsController {
   }
 
   // Get My Course Options
+  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me/course-options')
   async getMyCoursesOptions(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyCourseOptions(user.id);
@@ -133,6 +143,7 @@ export class StudentsController {
   }
 
   // Get My Marks
+  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me/marks')
   async getMyMarks(
     @CurrentUser() user: SafeUser,
@@ -143,20 +154,15 @@ export class StudentsController {
   }
 
   // Get My Results
+  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me/results')
   async getMyResults(@CurrentUser() _user: SafeUser) {
     // const data = await this.studentsService.getMyResults(user.id);
     // return { success: true, data };
   }
 
-  // Get My Fees
-  @Get('me/fees')
-  async getMyFees(@CurrentUser() _user: SafeUser) {
-    // const data = await this.studentsService.getMyFees(user.id);
-    // return { success: true, data };
-  }
-
   // Get My Profile
+  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me/profile')
   async getMyProfile(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyProfile(user.id);
@@ -164,6 +170,7 @@ export class StudentsController {
   }
 
   // Get Student By ID
+  @RequirePermission(PERMISSIONS.STUDENT_READ)
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.studentsService.findOne(id);
@@ -174,6 +181,7 @@ export class StudentsController {
   }
 
   // Get Student Course Enrollments
+  @RequirePermission(PERMISSIONS.STUDENT_READ)
   @Get(':studentId/course-enrollments')
   async getCourseEnrollments(
     @Param('studentId', ParseUUIDPipe) studentId: string,
@@ -187,6 +195,7 @@ export class StudentsController {
   }
 
   // Update Student
+  @RequirePermission(PERMISSIONS.STUDENT_UPDATE)
   @Patch(':id')
   async update(
     @Param('id', ParseUUIDPipe) id: string,
@@ -201,6 +210,7 @@ export class StudentsController {
   }
 
   // Update Student Status
+  @RequirePermission(PERMISSIONS.STUDENT_UPDATE)
   @Patch(':id/status')
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,

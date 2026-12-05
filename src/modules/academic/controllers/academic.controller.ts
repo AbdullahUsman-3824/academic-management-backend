@@ -12,6 +12,9 @@ import { SemesterService } from '../services/semester.service';
 import { AcademicSetupDto } from '../dto/academic-setup.dto';
 import { PrismaService } from '../../../database/prisma.service';
 import { AcademicSessionStatus } from '../../../generated/prisma/enums';
+import { ACADEMIC_SESSION_STATUS } from '../../../common/constants/status.constants';
+import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
+import { PERMISSIONS } from '../../../common/constants/permissions';
 
 @Controller('academics')
 export class AcademicController {
@@ -22,18 +25,21 @@ export class AcademicController {
   ) {}
 
   // Set Up Academic Structure
+  @RequirePermission(PERMISSIONS.ACADEMIC_SESSION_CREATE)
   @Post('setup')
   createSetup(@Body() dto: AcademicSetupDto) {
     return this.academicService.setup(dto);
   }
 
   // Get Academic Overview
+  @RequirePermission(PERMISSIONS.ACADEMIC_SESSION_READ)
   @Get('overview')
   getOverview() {
     return this.academicService.getOverview();
   }
 
   // Get All Semesters
+  @RequirePermission(PERMISSIONS.SEMESTER_READ)
   @Get('semesters')
   async getSemesters() {
     const semesters = await this.semesterService.findAll();
@@ -44,6 +50,7 @@ export class AcademicController {
   }
 
   // Get Semesters For Batch
+  @RequirePermission(PERMISSIONS.SEMESTER_READ)
   @Get('batches/:batchId/semesters')
   async getBatchSemesters(@Param('batchId', ParseUUIDPipe) batchId: string) {
     const semesters = await this.semesterService.findForBatch(batchId);
@@ -54,6 +61,7 @@ export class AcademicController {
   }
 
   // Get Section Semester
+  @RequirePermission(PERMISSIONS.SEMESTER_READ)
   @Get('sections/:id/semester')
   async getSectionSemester(@Param('id') id: string) {
     const record = await this.prisma.studentAcademicRecord.findFirst({

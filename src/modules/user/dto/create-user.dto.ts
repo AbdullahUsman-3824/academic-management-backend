@@ -1,8 +1,8 @@
 import {
-  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   MinLength,
 } from 'class-validator';
 
@@ -16,7 +16,7 @@ export class CreateUserDto {
   @MinLength(8)
   password!: string;
 
-  @IsInt()
+  @IsUUID()
   roleId!: string;
 
   @IsString()

@@ -182,6 +182,12 @@ export class StudentsService {
     const where: Prisma.StudentWhereInput = {
       ...(query.status && { status: query.status }),
       ...(query.batchId && { batchId: query.batchId }),
+      ...(query.sectionId && {
+        academicRecords: { some: { sectionId: query.sectionId } },
+      }),
+      ...(query.semesterId && {
+        academicRecords: { some: { semesterId: query.semesterId } },
+      }),
       ...(hasSearch && {
         OR: [
           { firstName: { contains: search, mode: 'insensitive' } },

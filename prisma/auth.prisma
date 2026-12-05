@@ -14,6 +14,12 @@ model User {
   faculty              Faculty?
   student              Student?
   studentCourseResults StudentCourseResult[]
+  approvedScholarships Scholarship[]         @relation("ScholarshipApprovedBy")
+  issuedVouchers       FeeVoucher[]          @relation("VoucherIssuedBy")
+  printedVouchers      FeeVoucher[]          @relation("VoucherPrintedBy")
+  receivedPayments     PaymentRecord[]       @relation("PaymentReceivedBy")
+  auditLogs            AuditLog[]              @relation("FinanceAuditActor")
+  semesterDueDatesSet  SemesterDueDate[]       @relation("SemesterDueDateSetBy")
 
   @@map("users")
 }

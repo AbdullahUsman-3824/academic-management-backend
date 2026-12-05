@@ -20,7 +20,8 @@ import {
   EnrollmentRosterQueryDto,
 } from '../dto/course-enrollment-query.dto';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
-import { AdminGuard } from '../../../../common/guards/admin.guard';
+import { RequirePermission } from '../../../../common/decorators/require-permission.decorator';
+import { PERMISSIONS } from '../../../../common/constants/permissions';
 
 @Controller('course-enrollments')
 @UseGuards(JwtAuthGuard)
@@ -28,22 +29,23 @@ export class CourseEnrollmentsController {
   constructor(private readonly enrollmentsService: EnrollmentsService) {}
 
   // Create Manual Enrollment
+  @RequirePermission(PERMISSIONS.COURSE_ENROLLMENT_CREATE)
   @Post()
-  @UseGuards(AdminGuard)
   async createManualEnrollment(@Body() dto: ManualEnrollmentDto) {
     const data = await this.enrollmentsService.createAdminEnrollment(dto);
     return { success: true, data };
   }
 
   // Synchronize Enrollments
+  @RequirePermission(PERMISSIONS.COURSE_ENROLLMENT_CREATE)
   @Post('sync')
-  @UseGuards(AdminGuard)
   async synchronizeEnrollments(@Body() dto: SyncEnrollmentsDto) {
     const data = await this.enrollmentsService.synchronizeEnrollments(dto);
     return { success: true, data };
   }
 
   // List Course Enrollments
+  @RequirePermission(PERMISSIONS.COURSE_ENROLLMENT_READ)
   @Get()
   async listCourseEnrollments(@Query() query: CourseEnrollmentListQueryDto) {
     const result = await this.enrollmentsService.listCourseEnrollments(
@@ -54,6 +56,7 @@ export class CourseEnrollmentsController {
   }
 
   // Get Allocation Students
+  @RequirePermission(PERMISSIONS.COURSE_ENROLLMENT_READ)
   @Get(':allocationId/students')
   async getAllocationStudents(
     @Param('allocationId', ParseUUIDPipe) allocationId: string,
@@ -67,6 +70,7 @@ export class CourseEnrollmentsController {
   }
 
   // Get Enrollment By ID
+  @RequirePermission(PERMISSIONS.COURSE_ENROLLMENT_READ)
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.enrollmentsService.findOne(id);
@@ -74,8 +78,8 @@ export class CourseEnrollmentsController {
   }
 
   // Drop Enrollment
+  @RequirePermission(PERMISSIONS.COURSE_ENROLLMENT_UPDATE)
   @Patch(':id/drop')
-  @UseGuards(AdminGuard)
   async dropEnrollment(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: DropEnrollmentDto,

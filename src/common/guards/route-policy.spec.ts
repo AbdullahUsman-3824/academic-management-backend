@@ -1,0 +1,156 @@
+import { PATH_METADATA } from '@nestjs/common/constants';
+import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { PERMISSIONS_KEY } from '../decorators/require-permission.decorator';
+
+// StudentsController imports FileInterceptor from @nestjs/platform-express, which
+// pulls in express/proxy-addr and fails to resolve under this jest config. This
+// spec only reads decorator metadata, so stub the module to avoid loading it.
+jest.mock('@nestjs/platform-express', () => ({
+  FileInterceptor: () => () => {},
+}));
+
+import { AppController } from '../../app.controller';
+import { AuthController } from '../../modules/auth/auth.controller';
+import { UserController } from '../../modules/user/user.controller';
+import { StudentsController } from '../../modules/people/students/controllers/students.controller';
+import { FacultyController } from '../../modules/people/faculty/controllers/faculty.controller';
+import { AcademicController } from '../../modules/academic/controllers/academic.controller';
+import { AcademicYearController } from '../../modules/academic/controllers/academic-years.controller';
+import { AcademicSessionController } from '../../modules/academic/controllers/academic-sessions.controller';
+import { AcademicBatchController } from '../../modules/academic/controllers/academic-batches.controller';
+import { SectionController } from '../../modules/academic/controllers/batch-sections.controller';
+import { AcademicProgressionController } from '../../modules/academic/controllers/academic-progression.controller';
+import { CoursesController } from '../../modules/coursesManagement/courses/controllers/courses.controller';
+import { BatchCurriculumController } from '../../modules/coursesManagement/batch-curriculum/batch-curriculum.controller';
+import { AllocationsController } from '../../modules/coursesManagement/allocations/controllers/allocations.controller';
+import { CourseEnrollmentsController } from '../../modules/coursesManagement/enrollments/controllers/enrollments.controller';
+import { AssessmentController } from '../../modules/assessments/assessments/controllers/assessment.controller';
+import { FeePlansController } from '../../modules/finance/fee-plans/fee-plans.controller';
+import { FeeRecordsController } from '../../modules/finance/fee-records/fee-records.controller';
+import { ScholarshipsController } from '../../modules/finance/scholarships/scholarships.controller';
+import { VouchersController } from '../../modules/finance/vouchers/vouchers.controller';
+import { PaymentsController } from '../../modules/finance/payments/payments.controller';
+import { StudentFeesController } from '../../modules/finance/student-fees/student-fees.controller';
+import { ReportsController } from '../../modules/finance/reports/reports.controller';
+
+const CONTROLLERS = [
+  AppController,
+  AuthController,
+  UserController,
+  StudentsController,
+  FacultyController,
+  AcademicController,
+  AcademicYearController,
+  AcademicSessionController,
+  AcademicBatchController,
+  SectionController,
+  AcademicProgressionController,
+  CoursesController,
+  BatchCurriculumController,
+  AllocationsController,
+  CourseEnrollmentsController,
+  AssessmentController,
+  FeePlansController,
+  FeeRecordsController,
+  ScholarshipsController,
+  VouchersController,
+  PaymentsController,
+  StudentFeesController,
+  ReportsController,
+] as const;
+
+/**
+ * The ONLY routes allowed to bypass authentication. Anything else marked
+ * `@Public()` is a regression.
+ */
+const PUBLIC_ALLOWLIST = new Set(['AuthController.login', 'AppController.getHello']);
+
+/**
+ * Routes that require authentication but deliberately no specific permission
+ * (a logged-in user acting on their own session/profile).
+ */
+const AUTH_ONLY_ALLOWLIST = new Set([
+  'AuthController.logout',
+  'AuthController.getMe',
+]);
+
+type Handler = {
+  id: string;
+  isPublic: boolean;
+  permissions: unknown[];
+};
+
+function collectHandlers(): Handler[] {
+  const handlers: Handler[] = [];
+  for (const controller of CONTROLLERS) {
+    const classPublic = Reflect.getMetadata(IS_PUBLIC_KEY, controller) === true;
+    const classPerms =
+      (Reflect.getMetadata(PERMISSIONS_KEY, controller) as unknown[] | undefined) ??
+      [];
+    for (const key of Object.getOwnPropertyNames(controller.prototype)) {
+      if (key === 'constructor') continue;
+      const descriptor = Object.getOwnPropertyDescriptor(
+        controller.prototype,
+        key,
+      );
+      const method = descriptor?.value as
+        | ((...args: unknown[]) => unknown)
+        | undefined;
+      if (typeof method !== 'function') continue;
+      // A method is a route handler only if a @Get/@Post/... set PATH_METADATA.
+      if (Reflect.getMetadata(PATH_METADATA, method) === undefined) continue;
+      const isPublic =
+        classPublic || Reflect.getMetadata(IS_PUBLIC_KEY, method) === true;
+      const perms =
+        (Reflect.getMetadata(PERMISSIONS_KEY, method) as unknown[] | undefined) ??
+        classPerms;
+      handlers.push({
+        id: `${controller.name}.${key}`,
+        isPublic,
+        permissions: perms,
+      });
+    }
+  }
+  return handlers;
+}
+
+describe('Route security policy', () => {
+  const handlers = collectHandlers();
+
+  it('discovers route handlers across every controller', () => {
+    // Sanity: the reflection actually found handlers (guards against a bad
+    // metadata key silently yielding an empty list and a false green).
+    expect(handlers.length).toBeGreaterThan(60);
+  });
+
+  it('has NO endpoint that is left open (neither public, permissioned, nor auth-only)', () => {
+    const open = handlers.filter(
+      (h) =>
+        !h.isPublic &&
+        h.permissions.length === 0 &&
+        !AUTH_ONLY_ALLOWLIST.has(h.id),
+    );
+    expect(open.map((h) => h.id)).toEqual([]);
+  });
+
+  it('marks @Public() ONLY on the approved allowlist', () => {
+    const publicHandlers = handlers.filter((h) => h.isPublic).map((h) => h.id);
+    expect(publicHandlers.sort()).toEqual([...PUBLIC_ALLOWLIST].sort());
+  });
+
+  it('protects every user-management route with a user permission', () => {
+    const userRoutes = handlers.filter((h) => h.id.startsWith('UserController.'));
+    expect(userRoutes.length).toBeGreaterThan(0);
+    for (const h of userRoutes) {
+      expect(h.permissions.length).toBeGreaterThan(0);
+      expect(h.isPublic).toBe(false);
+    }
+  });
+
+  it('keeps student self-service distinct from reading any student', () => {
+    const me = handlers.find((h) => h.id === 'StudentsController.getMe');
+    const findOne = handlers.find((h) => h.id === 'StudentsController.findOne');
+    expect(me?.permissions).toContain('student:read_own');
+    expect(findOne?.permissions).toContain('student:read');
+  });
+});

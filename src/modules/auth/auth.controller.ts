@@ -12,6 +12,7 @@ import type { Response } from 'express';
 import ms from 'ms';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { Public } from '../../common/decorators/public.decorator';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import type { SafeUser } from '../../common/types/user';
@@ -21,6 +22,7 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   // Log In
+  @Public()
   @Post('login')
   @HttpCode(HttpStatus.OK)
   async login(

@@ -1,0 +1,59 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
+import { CurrentUser } from '../../../common/decorators/current-user.decorator';
+import { PERMISSIONS } from '../../../common/constants/permissions';
+import type { SafeUser } from '../../../common/types/user';
+import { FeeRecordsService } from './fee-records.service';
+import { AssignFeeDto } from './dto/assign-fee.dto';
+import { QueryFeeRecordsDto } from './dto/query-fee-records.dto';
+
+@Controller('finance/fee-records')
+@UseGuards(JwtAuthGuard)
+export class FeeRecordsController {
+  constructor(private readonly service: FeeRecordsService) {}
+
+  // Bulk-assign a fee plan to students (finance, admin)
+  @RequirePermission(PERMISSIONS.FEE_RECORD_CREATE)
+  @Post('assign')
+  @HttpCode(HttpStatus.CREATED)
+  async assign(@Body() dto: AssignFeeDto, @CurrentUser() user: SafeUser) {
+    const data = await this.service.assignBulk(dto, user.id);
+    return { success: true, message: 'Fee assignment completed', data };
+  }
+
+  // List fee records (finance, admin)
+  @RequirePermission(PERMISSIONS.FEE_RECORD_READ)
+  @Get()
+  async findAll(@Query() query: QueryFeeRecordsDto) {
+    const result = await this.service.findAll(query);
+    return { success: true, data: result.data, meta: result.meta };
+  }
+
+  // Get one fee record (finance, admin)
+  @RequirePermission(PERMISSIONS.FEE_RECORD_READ)
+  @Get(':id')
+  async findOne(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.service.findOne(id);
+    return { success: true, data };
+  }
+
+  // Get installments for a fee record (finance, admin)
+  @RequirePermission(PERMISSIONS.FEE_RECORD_READ)
+  @Get(':id/installments')
+  async installments(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.service.getInstallments(id);
+    return { success: true, data };
+  }
+}

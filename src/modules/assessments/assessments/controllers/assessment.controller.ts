@@ -9,6 +9,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
+import { RequirePermission } from '../../../../common/decorators/require-permission.decorator';
+import { PERMISSIONS } from '../../../../common/constants/permissions';
 import { CurrentUser } from '../../../../common/decorators/current-user.decorator';
 import type { SafeUser } from '../../../../common/types/user';
 import { AssessmentService } from '../services/assessment.service';
@@ -27,6 +29,7 @@ export class AssessmentController {
   constructor(private assessmentService: AssessmentService) {}
 
   // Create Assessment
+  @RequirePermission(PERMISSIONS.ASSESSMENT_CREATE)
   @Post()
   async createAssessment(
     @Body() dto: CreateAssessmentDto,
@@ -37,6 +40,7 @@ export class AssessmentController {
   }
 
   // Get All Assessment Categories
+  @RequirePermission(PERMISSIONS.ASSESSMENT_READ)
   @Get('categories')
   async getCategories() {
     const data = await this.assessmentService.getAssessmentCategories();
@@ -44,6 +48,7 @@ export class AssessmentController {
   }
 
   // Get Assessments By Allocation
+  @RequirePermission(PERMISSIONS.ASSESSMENT_READ)
   @Get('allocation/:allocationId')
   async getAssessmentsByAllocation(
     @Param('allocationId') allocationId: string,
@@ -57,6 +62,7 @@ export class AssessmentController {
   }
 
   // Get Assessment Details
+  @RequirePermission(PERMISSIONS.ASSESSMENT_READ)
   @Get(':id/details')
   async getAssessmentDetails(
     @Param('id') id: string,
@@ -67,6 +73,7 @@ export class AssessmentController {
   }
 
   // Update Assessment
+  @RequirePermission(PERMISSIONS.ASSESSMENT_UPDATE)
   @Put(':id')
   async updateAssessment(
     @Param('id') id: string,
@@ -82,6 +89,7 @@ export class AssessmentController {
   }
 
   // Delete Assessment
+  @RequirePermission(PERMISSIONS.ASSESSMENT_DELETE)
   @Delete(':id')
   async deleteAssessment(
     @Param('id') id: string,
@@ -92,6 +100,7 @@ export class AssessmentController {
   }
 
   // Bulk Mark Entry
+  @RequirePermission(PERMISSIONS.STUDENT_MARK_CREATE)
   @Post('marks/bulk')
   async bulkMarkEntry(
     @Body() dto: BulkMarkEntryDto,
@@ -102,6 +111,7 @@ export class AssessmentController {
   }
 
   // Update Student Mark
+  @RequirePermission(PERMISSIONS.STUDENT_MARK_UPDATE)
   @Put(':assessmentId/marks/:studentId')
   async updateStudentMark(
     @Param('assessmentId') assessmentId: string,
@@ -119,6 +129,7 @@ export class AssessmentController {
   }
 
   // Submit Assessment
+  @RequirePermission(PERMISSIONS.ASSESSMENT_UPDATE)
   @Post(':id/submit')
   async submitAssessment(
     @Param('id') id: string,
