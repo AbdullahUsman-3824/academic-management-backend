@@ -5,7 +5,10 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma } from '../../../generated/prisma/client';
-import { FeePlanStatus, FeeRecordStatus } from '../../../generated/prisma/enums';
+import {
+  FeePlanStatus,
+  FeeRecordStatus,
+} from '../../../generated/prisma/enums';
 import { QueryFeeRecordsDto } from './dto/query-fee-records.dto';
 import { AssignFeeDto } from './dto/assign-fee.dto';
 import {
@@ -94,11 +97,17 @@ export class FeeRecordsService {
       },
       select: { studentAcademicRecordId: true },
     });
-    const alreadyAssigned = new Set(existing.map((e) => e.studentAcademicRecordId));
+    const alreadyAssigned = new Set(
+      existing.map((e) => e.studentAcademicRecordId),
+    );
 
     // Active recurring scholarships for these students, with semester bounds.
     const scholarships = await this.prisma.scholarship.findMany({
-      where: { studentId: { in: studentIds }, status: 'ACTIVE', recurring: true },
+      where: {
+        studentId: { in: studentIds },
+        status: 'ACTIVE',
+        recurring: true,
+      },
       select: {
         id: true,
         studentId: true,
@@ -134,98 +143,101 @@ export class FeeRecordsService {
       discountAmount: string;
       installments: number;
     }> = [];
-    const skipped: Array<{ studentAcademicRecordId: string; reason: string }> = [];
+    const skipped: Array<{ studentAcademicRecordId: string; reason: string }> =
+      [];
 
-    await this.prisma.$transaction(async (tx) => {
-      for (const target of targets) {
-        if (alreadyAssigned.has(target.id)) {
-          skipped.push({
-            studentAcademicRecordId: target.id,
-            reason: 'already_assigned',
+    await this.prisma.$transaction(
+      async (tx) => {
+        for (const target of targets) {
+          if (alreadyAssigned.has(target.id)) {
+            skipped.push({
+              studentAcademicRecordId: target.id,
+              reason: 'already_assigned',
+            });
+            continue;
+          }
+
+          const studentScholarships = (
+            scholarshipsByStudent.get(target.studentId) ?? []
+          ).map((s) => ({
+            id: s.id,
+            title: s.title,
+            type: s.type,
+            value: s.value,
+            scope: s.scope,
+            componentLabel: s.componentLabel,
+          }));
+
+          const { discountPaisa, netPaisa, applied } = computeDiscount(
+            totalPaisa,
+            components,
+            studentScholarships,
+          );
+
+          const parts = splitInstallments(netPaisa, installmentCount);
+
+          const record = await tx.studentFeeRecord.create({
+            data: {
+              studentId: target.studentId,
+              studentAcademicRecordId: target.id,
+              batchFeePlanId: plan.id,
+              totalAmount: paisaToAmount(totalPaisa),
+              discountAmount: paisaToAmount(discountPaisa),
+              fineAmount: '0',
+              paidAmount: '0',
+              netAmount: paisaToAmount(netPaisa),
+              dueDate: baseDue,
+              graceDays: plan.graceDays,
+              dailyFineAmount: plan.dailyFineAmount,
+              fineCap: plan.fineCap,
+              installmentCount,
+              componentsSnapshot: (components ??
+                undefined) as unknown as Prisma.InputJsonValue,
+              scholarshipSnapshot: applied as unknown as Prisma.InputJsonValue,
+              status: FeeRecordStatus.PENDING,
+              installments: {
+                create: parts.map((p, i) => ({
+                  sequence: i + 1,
+                  amount: paisaToAmount(p),
+                  dueDate: baseDue ? addMonths(baseDue, i) : null,
+                })),
+              },
+            },
+            select: {
+              id: true,
+              studentId: true,
+              netAmount: true,
+              discountAmount: true,
+              installments: { select: { id: true } },
+            },
           });
-          continue;
+
+          await tx.auditLog.create({
+            data: auditEntry({
+              entity: 'StudentFeeRecord',
+              entityId: record.id,
+              action: 'assign',
+              actorId,
+              amount: record.netAmount.toString(),
+              afterJson: {
+                planId: plan.id,
+                discount: record.discountAmount.toString(),
+                installments: record.installments.length,
+              },
+            }),
+          });
+
+          created.push({
+            id: record.id,
+            studentId: record.studentId,
+            netAmount: record.netAmount.toString(),
+            discountAmount: record.discountAmount.toString(),
+            installments: record.installments.length,
+          });
         }
-
-        const studentScholarships = (
-          scholarshipsByStudent.get(target.studentId) ?? []
-        ).map((s) => ({
-          id: s.id,
-          title: s.title,
-          type: s.type,
-          value: s.value,
-          scope: s.scope,
-          componentLabel: s.componentLabel,
-        }));
-
-        const { discountPaisa, netPaisa, applied } = computeDiscount(
-          totalPaisa,
-          components,
-          studentScholarships,
-        );
-
-        const parts = splitInstallments(netPaisa, installmentCount);
-
-        const record = await tx.studentFeeRecord.create({
-          data: {
-            studentId: target.studentId,
-            studentAcademicRecordId: target.id,
-            batchFeePlanId: plan.id,
-            totalAmount: paisaToAmount(totalPaisa),
-            discountAmount: paisaToAmount(discountPaisa),
-            fineAmount: '0',
-            paidAmount: '0',
-            netAmount: paisaToAmount(netPaisa),
-            dueDate: baseDue,
-            graceDays: plan.graceDays,
-            dailyFineAmount: plan.dailyFineAmount,
-            fineCap: plan.fineCap,
-            installmentCount,
-            componentsSnapshot: (components ??
-              undefined) as unknown as Prisma.InputJsonValue,
-            scholarshipSnapshot:
-              applied as unknown as Prisma.InputJsonValue,
-            status: FeeRecordStatus.PENDING,
-            installments: {
-              create: parts.map((p, i) => ({
-                sequence: i + 1,
-                amount: paisaToAmount(p),
-                dueDate: baseDue ? addMonths(baseDue, i) : null,
-              })),
-            },
-          },
-          select: {
-            id: true,
-            studentId: true,
-            netAmount: true,
-            discountAmount: true,
-            installments: { select: { id: true } },
-          },
-        });
-
-        await tx.auditLog.create({
-          data: auditEntry({
-            entity: 'StudentFeeRecord',
-            entityId: record.id,
-            action: 'assign',
-            actorId,
-            amount: record.netAmount.toString(),
-            afterJson: {
-              planId: plan.id,
-              discount: record.discountAmount.toString(),
-              installments: record.installments.length,
-            },
-          }),
-        });
-
-        created.push({
-          id: record.id,
-          studentId: record.studentId,
-          netAmount: record.netAmount.toString(),
-          discountAmount: record.discountAmount.toString(),
-          installments: record.installments.length,
-        });
-      }
-    }, { timeout: 60_000 });
+      },
+      { timeout: 60_000 },
+    );
 
     return {
       planId: plan.id,
@@ -254,16 +266,20 @@ export class FeeRecordsService {
     // Student search: name / registration number (matches the student
     // management list semantics).
     const search = query.search?.trim();
+
     if (search && search.length >= 2) {
-      where.student = {
-        ...((where.student) ?? {}),
-        OR: [
-          { firstName: { contains: search, mode: 'insensitive' } },
-          { middleName: { contains: search, mode: 'insensitive' } },
-          { lastName: { contains: search, mode: 'insensitive' } },
-          { stdRegNumber: { contains: search, mode: 'insensitive' } },
-        ],
+      const studentSearch: Prisma.StudentScalarRelationFilter = {
+        is: {
+          OR: [
+            { firstName: { contains: search, mode: 'insensitive' } },
+            { middleName: { contains: search, mode: 'insensitive' } },
+            { lastName: { contains: search, mode: 'insensitive' } },
+            { stdRegNumber: { contains: search, mode: 'insensitive' } },
+          ],
+        },
       };
+
+      where.student = studentSearch;
     }
 
     const [data, total] = await this.prisma.$transaction([
@@ -274,7 +290,12 @@ export class FeeRecordsService {
         orderBy: { createdAt: 'desc' },
         include: {
           student: {
-            select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
+            select: {
+              id: true,
+              stdRegNumber: true,
+              firstName: true,
+              lastName: true,
+            },
           },
           batchFeePlan: {
             select: { id: true, name: true, semesterId: true },
@@ -296,7 +317,12 @@ export class FeeRecordsService {
       where: { id },
       include: {
         student: {
-          select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
+          select: {
+            id: true,
+            stdRegNumber: true,
+            firstName: true,
+            lastName: true,
+          },
         },
         batchFeePlan: {
           select: { id: true, name: true, batchId: true },
