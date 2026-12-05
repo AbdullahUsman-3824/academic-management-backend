@@ -12,7 +12,6 @@ import { SemesterService } from '../services/semester.service';
 import { AcademicSetupDto } from '../dto/academic-setup.dto';
 import { PrismaService } from '../../../database/prisma.service';
 import { AcademicSessionStatus } from '../../../generated/prisma/enums';
-import { ACADEMIC_SESSION_STATUS } from '../../../common/constants/status.constants';
 import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
 import { PERMISSIONS } from '../../../common/constants/permissions';
 
