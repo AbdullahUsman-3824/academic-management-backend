@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
-import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
+import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { PERMISSIONS } from '../../../common/constants/permissions';
 import type { SafeUser } from '../../../common/types/user';
@@ -24,28 +24,28 @@ import { StudentFeesService } from './student-fees.service';
 export class StudentFeesController {
   constructor(private readonly service: StudentFeesService) {}
 
-  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('fee-status')
   async feeStatus(@CurrentUser() user: SafeUser) {
     const data = await this.service.getFeeStatus(user.id);
     return { success: true, data };
   }
 
-  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('active-voucher')
   async activeVoucher(@CurrentUser() user: SafeUser) {
     const data = await this.service.getActiveVoucher(user.id);
     return { success: true, data };
   }
 
-  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('fee-history')
   async feeHistory(@CurrentUser() user: SafeUser) {
     const data = await this.service.getFeeHistory(user.id);
     return { success: true, data };
   }
 
-  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('vouchers/:id/print')
   async print(
     @Param('id', ParseUUIDPipe) id: string,

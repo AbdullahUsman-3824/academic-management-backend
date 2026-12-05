@@ -39,17 +39,12 @@ export const PERMISSIONS = {
   STUDENT_READ: 'student:read',
   STUDENT_UPDATE: 'student:update',
   STUDENT_DELETE: 'student:delete',
-  // A student reading their OWN record (self-service /students/me). Distinct
-  // from STUDENT_READ (reading any student) to prevent IDOR.
-  STUDENT_ME_READ: 'student:read_own',
 
   // Faculty
   FACULTY_CREATE: 'faculty:create',
   FACULTY_READ: 'faculty:read',
   FACULTY_UPDATE: 'faculty:update',
   FACULTY_DELETE: 'faculty:delete',
-  // A faculty member reading their OWN profile (self-service /faculty/me).
-  FACULTY_ME_READ: 'faculty:read_own',
 
   // =====================================================
   // Academic Structure

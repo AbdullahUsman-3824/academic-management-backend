@@ -1,6 +1,9 @@
 import { PATH_METADATA } from '@nestjs/common/constants';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
-import { PERMISSIONS_KEY } from '../decorators/require-permission.decorator';
+import { PERMISSIONS_KEY } from '../decorators/require-permissions.decorator';
+import { PERMISSIONS } from '../constants/permissions';
+import { ROLE_PERMISSION_MAP } from '../constants/role-permission-map';
+import { ROLES } from '../constants/roles';
 
 // StudentsController imports FileInterceptor from @nestjs/platform-express, which
 // pulls in express/proxy-addr and fails to resolve under this jest config. This
@@ -20,11 +23,11 @@ import { AcademicSessionController } from '../../modules/academic/controllers/ac
 import { AcademicBatchController } from '../../modules/academic/controllers/academic-batches.controller';
 import { SectionController } from '../../modules/academic/controllers/batch-sections.controller';
 import { AcademicProgressionController } from '../../modules/academic/controllers/academic-progression.controller';
-import { CoursesController } from '../../modules/coursesManagement/courses/controllers/courses.controller';
-import { BatchCurriculumController } from '../../modules/coursesManagement/batch-curriculum/batch-curriculum.controller';
-import { AllocationsController } from '../../modules/coursesManagement/allocations/controllers/allocations.controller';
-import { CourseEnrollmentsController } from '../../modules/coursesManagement/enrollments/controllers/enrollments.controller';
-import { AssessmentController } from '../../modules/assessments/assessments/controllers/assessment.controller';
+import { CoursesController } from '../../modules/courses-management/courses/controllers/courses.controller';
+import { BatchCurriculumController } from '../../modules/courses-management/batch-curriculum/batch-curriculum.controller';
+import { AllocationsController } from '../../modules/courses-management/allocations/controllers/allocations.controller';
+import { CourseEnrollmentsController } from '../../modules/courses-management/enrollments/controllers/enrollments.controller';
+import { AssessmentController } from '../../modules/courses-management/assessments/assessment.controller';
 import { FeePlansController } from '../../modules/finance/fee-plans/fee-plans.controller';
 import { FeeRecordsController } from '../../modules/finance/fee-records/fee-records.controller';
 import { ScholarshipsController } from '../../modules/finance/scholarships/scholarships.controller';
@@ -63,7 +66,10 @@ const CONTROLLERS = [
  * The ONLY routes allowed to bypass authentication. Anything else marked
  * `@Public()` is a regression.
  */
-const PUBLIC_ALLOWLIST = new Set(['AuthController.login', 'AppController.getHello']);
+const PUBLIC_ALLOWLIST = new Set([
+  'AuthController.login',
+  'AppController.getHello',
+]);
 
 /**
  * Routes that require authentication but deliberately no specific permission
@@ -85,8 +91,8 @@ function collectHandlers(): Handler[] {
   for (const controller of CONTROLLERS) {
     const classPublic = Reflect.getMetadata(IS_PUBLIC_KEY, controller) === true;
     const classPerms =
-      (Reflect.getMetadata(PERMISSIONS_KEY, controller) as unknown[] | undefined) ??
-      [];
+      (Reflect.getMetadata(PERMISSIONS_KEY, controller) as
+        unknown[] | undefined) ?? [];
     for (const key of Object.getOwnPropertyNames(controller.prototype)) {
       if (key === 'constructor') continue;
       const descriptor = Object.getOwnPropertyDescriptor(
@@ -94,16 +100,15 @@ function collectHandlers(): Handler[] {
         key,
       );
       const method = descriptor?.value as
-        | ((...args: unknown[]) => unknown)
-        | undefined;
+        ((...args: unknown[]) => unknown) | undefined;
       if (typeof method !== 'function') continue;
       // A method is a route handler only if a @Get/@Post/... set PATH_METADATA.
       if (Reflect.getMetadata(PATH_METADATA, method) === undefined) continue;
       const isPublic =
         classPublic || Reflect.getMetadata(IS_PUBLIC_KEY, method) === true;
       const perms =
-        (Reflect.getMetadata(PERMISSIONS_KEY, method) as unknown[] | undefined) ??
-        classPerms;
+        (Reflect.getMetadata(PERMISSIONS_KEY, method) as
+          unknown[] | undefined) ?? classPerms;
       handlers.push({
         id: `${controller.name}.${key}`,
         isPublic,
@@ -139,7 +144,9 @@ describe('Route security policy', () => {
   });
 
   it('protects every user-management route with a user permission', () => {
-    const userRoutes = handlers.filter((h) => h.id.startsWith('UserController.'));
+    const userRoutes = handlers.filter((h) =>
+      h.id.startsWith('UserController.'),
+    );
     expect(userRoutes.length).toBeGreaterThan(0);
     for (const h of userRoutes) {
       expect(h.permissions.length).toBeGreaterThan(0);
@@ -150,7 +157,17 @@ describe('Route security policy', () => {
   it('keeps student self-service distinct from reading any student', () => {
     const me = handlers.find((h) => h.id === 'StudentsController.getMe');
     const findOne = handlers.find((h) => h.id === 'StudentsController.findOne');
-    expect(me?.permissions).toContain('student:read_own');
-    expect(findOne?.permissions).toContain('student:read');
+    expect(me?.permissions).toContain(PERMISSIONS.STUDENT_SELF_READ);
+    expect(findOne?.permissions).toContain(PERMISSIONS.STUDENT_READ);
+  });
+
+  it('grants students the permission required for their fee self-service routes', () => {
+    const feeStatus = handlers.find(
+      (h) => h.id === 'StudentFeesController.feeStatus',
+    );
+    expect(feeStatus?.permissions).toContain(PERMISSIONS.STUDENT_ME_READ);
+    expect(ROLE_PERMISSION_MAP[ROLES.STUDENT]).toContain(
+      PERMISSIONS.STUDENT_ME_READ,
+    );
   });
 });

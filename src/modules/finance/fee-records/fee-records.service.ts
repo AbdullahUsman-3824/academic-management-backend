@@ -256,7 +256,7 @@ export class FeeRecordsService {
     const search = query.search?.trim();
     if (search && search.length >= 2) {
       where.student = {
-        ...((where.student as Prisma.StudentWhereInput) ?? {}),
+        ...((where.student) ?? {}),
         OR: [
           { firstName: { contains: search, mode: 'insensitive' } },
           { middleName: { contains: search, mode: 'insensitive' } },

@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Put, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
-import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
+import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { PERMISSIONS } from '../../../common/constants/permissions';
 import type { SafeUser } from '../../../common/types/user';
@@ -13,14 +13,14 @@ export class DueDatesController {
   constructor(private readonly service: DueDatesService) {}
 
   // Semesters of a batch with their finance-set payment due dates
-  @RequirePermission(PERMISSIONS.SEMESTER_DUE_DATE_READ)
+  @RequirePermissions(PERMISSIONS.SEMESTER_DUE_DATE_READ)
   @Get()
   async list(@Query('batchId') batchId: string) {
     return this.service.listForBatch(batchId);
   }
 
   // Set / update the due date for one semester
-  @RequirePermission(PERMISSIONS.SEMESTER_DUE_DATE_UPDATE)
+  @RequirePermissions(PERMISSIONS.SEMESTER_DUE_DATE_UPDATE)
   @Put()
   async set(@Body() dto: SetSemesterDueDateDto, @CurrentUser() user: SafeUser) {
     const data = await this.service.set(dto, user.id);

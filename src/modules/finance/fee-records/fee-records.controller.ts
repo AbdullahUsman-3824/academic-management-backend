@@ -11,7 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
-import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
+import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { PERMISSIONS } from '../../../common/constants/permissions';
 import type { SafeUser } from '../../../common/types/user';
@@ -25,7 +25,7 @@ export class FeeRecordsController {
   constructor(private readonly service: FeeRecordsService) {}
 
   // Bulk-assign a fee plan to students (finance, admin)
-  @RequirePermission(PERMISSIONS.FEE_RECORD_CREATE)
+  @RequirePermissions(PERMISSIONS.FEE_RECORD_CREATE)
   @Post('assign')
   @HttpCode(HttpStatus.CREATED)
   async assign(@Body() dto: AssignFeeDto, @CurrentUser() user: SafeUser) {
@@ -34,7 +34,7 @@ export class FeeRecordsController {
   }
 
   // List fee records (finance, admin)
-  @RequirePermission(PERMISSIONS.FEE_RECORD_READ)
+  @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
   @Get()
   async findAll(@Query() query: QueryFeeRecordsDto) {
     const result = await this.service.findAll(query);
@@ -42,7 +42,7 @@ export class FeeRecordsController {
   }
 
   // Get one fee record (finance, admin)
-  @RequirePermission(PERMISSIONS.FEE_RECORD_READ)
+  @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.service.findOne(id);
@@ -50,7 +50,7 @@ export class FeeRecordsController {
   }
 
   // Get installments for a fee record (finance, admin)
-  @RequirePermission(PERMISSIONS.FEE_RECORD_READ)
+  @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
   @Get(':id/installments')
   async installments(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.service.getInstallments(id);

@@ -1,8 +1,9 @@
 import { SetMetadata } from '@nestjs/common';
 import type { Permission } from '../constants/permissions';
 
-export const REQUIRED_PERMISSIONS_KEY = 'requiredPermissions';
+export const PERMISSIONS_KEY = 'permissions';
 
-/** All listed permissions are required. Routes without a policy are denied. */
-export const RequirePermissions = (...permissions: Permission[]) =>
-  SetMetadata(REQUIRED_PERMISSIONS_KEY, permissions);
+export const RequirePermissions = (
+  ...permissions: Permission[]
+): MethodDecorator & ClassDecorator =>
+  SetMetadata(PERMISSIONS_KEY, permissions);

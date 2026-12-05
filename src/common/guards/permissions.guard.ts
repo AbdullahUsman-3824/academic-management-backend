@@ -7,7 +7,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { PrismaService } from '../../database/prisma.service';
-import { PERMISSIONS_KEY } from '../decorators/require-permission.decorator';
+import { PERMISSIONS_KEY } from '../decorators/require-permissions.decorator';
 import type { Permission } from '../constants/permissions';
 import { ROLES } from '../constants/roles';
 import type { SafeUser } from '../types/user';

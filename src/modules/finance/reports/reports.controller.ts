@@ -1,6 +1,6 @@
 import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
-import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
+import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
 import { PERMISSIONS } from '../../../common/constants/permissions';
 import { ReportsService } from './reports.service';
 import { CollectionSummaryDto } from './dto/collection-summary.dto';
@@ -15,35 +15,35 @@ import { CollectionSummaryDto } from './dto/collection-summary.dto';
 export class ReportsController {
   constructor(private readonly service: ReportsService) {}
 
-  @RequirePermission(PERMISSIONS.FEE_REPORT_READ)
+  @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
   @Get('dashboard')
   async dashboard() {
     const data = await this.service.dashboard();
     return { success: true, data };
   }
 
-  @RequirePermission(PERMISSIONS.FEE_REPORT_READ)
+  @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
   @Get('collection-summary')
   async collectionSummary(@Query() query: CollectionSummaryDto) {
     const data = await this.service.collectionSummary(query.from, query.to);
     return { success: true, data };
   }
 
-  @RequirePermission(PERMISSIONS.FEE_REPORT_READ)
+  @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
   @Get('dues-aging')
   async duesAging() {
     const data = await this.service.duesAging();
     return { success: true, data };
   }
 
-  @RequirePermission(PERMISSIONS.FEE_REPORT_READ)
+  @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
   @Get('defaulters')
   async defaulters() {
     const data = await this.service.defaulters();
     return { success: true, data };
   }
 
-  @RequirePermission(PERMISSIONS.FEE_REPORT_READ)
+  @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
   @Get('by-batch')
   async byBatch() {
     const data = await this.service.byBatch();
