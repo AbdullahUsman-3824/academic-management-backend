@@ -15,17 +15,17 @@ import { CoursesService } from '../services/courses.service';
 import { CreateCourseDto } from '../dto/create-course.dto';
 import { UpdateCourseDto } from '../dto/update-course.dto';
 import { UpdateCourseStatusDto } from '../dto/update-course-status.dto';
-import { QueryCoursesDto } from '../dto/query-courses.dto';
-import { RequirePermission } from '../../../../common/decorators/require-permission.decorator';
+import { RequirePermissions } from '../../../../common/decorators/require-permissions.decorator';
 import { PERMISSIONS } from '../../../../common/constants/permissions';
+import { QueryCoursesDto } from '../dto/query-courses.dto';
 
 @Controller('courses')
 export class CoursesController {
   constructor(private readonly coursesService: CoursesService) {}
 
   // Create Course
-  @RequirePermission(PERMISSIONS.COURSE_CREATE)
   @Post()
+  @RequirePermissions(PERMISSIONS.COURSE_CREATE)
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateCourseDto) {
     const data = await this.coursesService.create(dto);
@@ -37,8 +37,8 @@ export class CoursesController {
   }
 
   // Get All Courses
-  @RequirePermission(PERMISSIONS.COURSE_READ)
   @Get()
+  @RequirePermissions(PERMISSIONS.COURSE_READ)
   async findAll(@Query() query: QueryCoursesDto) {
     const result = await this.coursesService.findAll(query);
     return {
@@ -49,16 +49,16 @@ export class CoursesController {
   }
 
   // Get Course By ID
-  @RequirePermission(PERMISSIONS.COURSE_READ)
   @Get(':id')
+  @RequirePermissions(PERMISSIONS.COURSE_READ)
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.coursesService.findOne(id);
     return { success: true, data };
   }
 
   // Update Course
-  @RequirePermission(PERMISSIONS.COURSE_UPDATE)
   @Patch(':id')
+  @RequirePermissions(PERMISSIONS.COURSE_UPDATE)
   async update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateCourseDto,
@@ -72,8 +72,8 @@ export class CoursesController {
   }
 
   // Update Course Status
-  @RequirePermission(PERMISSIONS.COURSE_UPDATE)
   @Patch(':id/status')
+  @RequirePermissions(PERMISSIONS.COURSE_UPDATE)
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateCourseStatusDto,
@@ -87,8 +87,8 @@ export class CoursesController {
   }
 
   // Delete Course
-  @RequirePermission(PERMISSIONS.COURSE_DELETE)
   @Delete(':id')
+  @RequirePermissions(PERMISSIONS.COURSE_DELETE)
   async remove(@Param('id', ParseUUIDPipe) id: string) {
     await this.coursesService.remove(id);
     return {

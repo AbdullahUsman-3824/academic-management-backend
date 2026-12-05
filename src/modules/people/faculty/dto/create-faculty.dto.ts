@@ -5,6 +5,7 @@ import {
   IsEmail,
   IsDateString,
   IsEnum,
+  MinLength,
 } from 'class-validator';
 import { Gender } from '../enums/faculty-status.enum';
 
@@ -72,5 +73,6 @@ export class CreateFacultyDto {
 
   @IsOptional()
   @IsString()
+  @MinLength(12)
   password?: string;
 }

@@ -32,17 +32,13 @@ export class FacultyService {
   ) {}
 
   async create(dto: CreateFacultyDto): Promise<FacultyDetail> {
-    console.log('[FacultyService.create] Incoming DTO:', {
-      employeeNumber: dto.employeeNumber,
-      firstName: dto.firstName,
-      lastName: dto.lastName,
-      username: dto.username,
-      cnic: dto.cnic,
-    });
-
     const facultyRole = await this.roleService.findByName(ROLES.FACULTY);
-    const defaultPassword =
-      process.env.DEFAULT_FACULTY_PASSWORD || 'faculty123';
+    const defaultPassword = process.env.DEFAULT_FACULTY_PASSWORD;
+    if (!dto.password && !defaultPassword) {
+      throw new BadRequestException(
+        'DEFAULT_FACULTY_PASSWORD must be configured when no password is provided',
+      );
+    }
 
     return this.prisma.$transaction(async (tx) => {
       // Normalize employee number and username for consistent checking
@@ -50,11 +46,6 @@ export class FacultyService {
       const normalizedUsername = (
         dto.username || dto.employeeNumber
       ).toLowerCase();
-
-      console.log('[FacultyService.create] Normalized values:', {
-        normalizedEmployeeNumber,
-        normalizedUsername,
-      });
 
       // 1. Check for existing records
       const [existingFaculty, existingUser] = await Promise.all([
@@ -73,16 +64,6 @@ export class FacultyService {
         }),
       ]);
 
-      console.log('[FacultyService.create] Existing records check:', {
-        existingFaculty: existingFaculty
-          ? {
-              employeeNumber: existingFaculty.employeeNumber,
-              cnic: existingFaculty.cnic,
-            }
-          : null,
-        existingUser: existingUser ? { username: existingUser.username } : null,
-      });
-
       if (existingFaculty?.employeeNumber === normalizedEmployeeNumber) {
         throw new ConflictException(
           `Faculty with employee number ${normalizedEmployeeNumber} already exists`,
@@ -100,19 +81,15 @@ export class FacultyService {
       }
 
       // 2. Create user
-      console.log('[FacultyService.create] Creating user...');
       const user = await this.userService.create(
         {
           username: normalizedUsername,
-          password: dto.password || defaultPassword,
+          password: dto.password || defaultPassword!,
           roleId: facultyRole.id,
         },
         tx,
       );
-      console.log(`[FacultyService.create] User created: ${user.id}`);
-
       // 3. Create faculty
-      console.log('[FacultyService.create] Creating faculty record...');
       const faculty = await tx.faculty.create({
         data: {
           userId: user.id,
@@ -132,11 +109,6 @@ export class FacultyService {
           joiningDate: dto.joiningDate ? new Date(dto.joiningDate) : undefined,
         },
       });
-      console.log(`[FacultyService.create] Faculty created: ${faculty.id}`);
-
-      console.log(
-        '[FacultyService.create] Fetching complete faculty details...',
-      );
       // Fetch within the same transaction to ensure data consistency
       const result = await tx.faculty.findUnique({
         where: { id: faculty.id },
@@ -154,7 +126,6 @@ export class FacultyService {
         throw new BadRequestException('Failed to create faculty record');
       }
 
-      console.log('[FacultyService.create] ✅ Success! Returning faculty data');
       return result;
     });
   }

@@ -11,6 +11,9 @@ export async function seedAdmin(prisma: PrismaClient) {
   if (!username || !password) {
     throw new Error('ADMIN_USERNAME / ADMIN_PASSWORD not set in env');
   }
+  if (password.length < 12) {
+    throw new Error('ADMIN_PASSWORD must be at least 12 characters long');
+  }
 
   const passwordHash = await argon2.hash(password);
 
@@ -21,7 +24,6 @@ export async function seedAdmin(prisma: PrismaClient) {
   await prisma.user.upsert({
     where: { username },
     update: {
-      passwordHash,
       roleId: adminRole.id,
     },
     create: {

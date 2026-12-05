@@ -52,15 +52,22 @@ export async function seedRolePermissions(prisma: PrismaClient) {
       );
     }
 
-    const desiredPermissionIds = permissionNames
-      .map((permName) => permissionByName.get(permName)?.id)
-      .filter((id): id is string => Boolean(id));
+    const assignedPermissionIds = permissionNames.map((name) => {
+      const permission = permissionByName.get(name);
+      if (!permission) {
+        throw new Error(
+          `Permission "${name}" not found — check PERMISSIONS constant`,
+        );
+      }
+      return permission.id;
+    });
 
-    // Revoke stale grants for this managed role.
     await prisma.rolePermission.deleteMany({
       where: {
         roleId: role.id,
-        permissionId: { notIn: desiredPermissionIds },
+        ...(assignedPermissionIds.length
+          ? { permissionId: { notIn: assignedPermissionIds } }
+          : {}),
       },
     });
 

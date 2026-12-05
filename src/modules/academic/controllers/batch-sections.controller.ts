@@ -9,21 +9,21 @@ import {
   Patch,
 } from '@nestjs/common';
 import { SectionService } from '../services/section.service';
+import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
+import { PERMISSIONS } from '../../../common/constants/permissions';
 import {
   CreateSectionDto,
   UpdateSectionDto,
   MoveStudentsSectionDto,
 } from '../dto/section.dto';
-import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
-import { PERMISSIONS } from '../../../common/constants/permissions';
 
 @Controller('academics/batches/:batchId/sections')
 export class SectionController {
   constructor(private readonly sectionService: SectionService) {}
 
   // Create Section
-  @RequirePermission(PERMISSIONS.SECTION_CREATE)
   @Post()
+  @RequirePermissions(PERMISSIONS.SECTION_CREATE)
   create(
     @Body() dto: CreateSectionDto,
     @Param('batchId', ParseUUIDPipe) batchId: string,
@@ -32,15 +32,15 @@ export class SectionController {
   }
 
   // Get All Sections
-  @RequirePermission(PERMISSIONS.SECTION_READ)
   @Get()
+  @RequirePermissions(PERMISSIONS.SECTION_READ)
   findAll(@Param('batchId', ParseUUIDPipe) batchId: string) {
     return this.sectionService.listSections(batchId);
   }
 
   // Update Section
-  @RequirePermission(PERMISSIONS.SECTION_UPDATE)
   @Patch(':sectionId')
+  @RequirePermissions(PERMISSIONS.SECTION_UPDATE)
   update(
     @Param('batchId', ParseUUIDPipe) batchId: string,
     @Param('sectionId', ParseUUIDPipe) sectionId: string,
@@ -50,8 +50,8 @@ export class SectionController {
   }
 
   // Delete Section
-  @RequirePermission(PERMISSIONS.SECTION_DELETE)
   @Delete(':sectionId')
+  @RequirePermissions(PERMISSIONS.SECTION_DELETE)
   deleteSection(
     @Param('batchId', ParseUUIDPipe) batchId: string,
     @Param('sectionId', ParseUUIDPipe) sectionId: string,
@@ -60,8 +60,8 @@ export class SectionController {
   }
 
   // Move Students Between Sections
-  @RequirePermission(PERMISSIONS.SECTION_UPDATE)
   @Post('move-students')
+  @RequirePermissions(PERMISSIONS.STUDENT_ACADEMIC_RECORD_UPDATE)
   moveStudents(
     @Param('batchId', ParseUUIDPipe) batchId: string,
     @Body() dto: MoveStudentsSectionDto,

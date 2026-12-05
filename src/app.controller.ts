@@ -9,6 +9,7 @@ export class AppController {
   // Get Hello (health check — publicly reachable)
   @Public()
   @Get()
+  @Public()
   getHello(): string {
     return this.appService.getHello();
   }

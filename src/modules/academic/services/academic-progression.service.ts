@@ -148,10 +148,6 @@ export class AcademicProgressionService {
     const semesterMap = new Map(semesters.map((s) => [s.number, s]));
 
     const students = await this.getEligibleStudents(session.id);
-    console.log(
-      `Eligible students for session ${session.name}: ${students.length}`,
-    );
-
     const batchMap = new Map<
       string,
       {

@@ -16,10 +16,11 @@ import type { Response } from 'express';
 import { ResultsService } from './results.service';
 import type { UploadedExcelFile } from './results.service';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
-import { AdminGuard } from '../../../common/guards/admin.guard';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import type { SafeUser } from '../../../common/types/user';
 import { FinalizeBatchResultsDto } from './result-management.dto';
+import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
+import { PERMISSIONS } from '../../../common/constants/permissions';
 
 @Controller('results')
 @UseGuards(JwtAuthGuard)
@@ -28,7 +29,7 @@ export class ResultsController {
 
   // Download Bulk Result Entry Workbook (all batches, with existing results)
   @Get('bulk-entry')
-  @UseGuards(AdminGuard)
+  @RequirePermissions(PERMISSIONS.RESULT_READ)
   async downloadBulkEntryTemplate(@Res() res: Response) {
     const { buffer, fileName } =
       await this.resultsService.generateBulkEntryTemplate();
@@ -45,7 +46,7 @@ export class ResultsController {
 
   // Import Bulk Results From Workbook
   @Post('bulk-entry')
-  @UseGuards(AdminGuard)
+  @RequirePermissions(PERMISSIONS.RESULT_IMPORT)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB
@@ -61,12 +62,14 @@ export class ResultsController {
   }
 
   @Get('eligible-batches')
+  @RequirePermissions(PERMISSIONS.RESULT_READ)
   async getEligibleBatches() {
     const data = await this.resultsService.getEligibleBatchesForPreview();
     return { success: true, data };
   }
 
   @Get('batches/:batchId/preview')
+  @RequirePermissions(PERMISSIONS.RESULT_READ)
   async previewBatchResults(
     @Param('batchId', ParseUUIDPipe) batchId: string,
   ) {
@@ -75,7 +78,7 @@ export class ResultsController {
   }
 
   @Post('batch/:batchId/finalize')
-  @UseGuards(AdminGuard)
+  @RequirePermissions(PERMISSIONS.RESULT_FINALIZE)
   async finalizeBatchResults(
     @Param('batchId', ParseUUIDPipe) batchId: string,
     @Body() dto: FinalizeBatchResultsDto,
@@ -94,6 +97,7 @@ export class ResultsController {
   }
 
   @Get('batches/:batchId/history')
+  @RequirePermissions(PERMISSIONS.RESULT_READ)
   async getBatchResultHistory(
     @Param('batchId', ParseUUIDPipe) batchId: string,
     @Query('academicSessionId', ParseUUIDPipe) academicSessionId: string,

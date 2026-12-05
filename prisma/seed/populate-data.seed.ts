@@ -276,6 +276,15 @@ const lawCourses = [
 ];
 
 export async function populateRealData(prismaInstance: PrismaClient) {
+  const facultyPassword = process.env.DEFAULT_FACULTY_PASSWORD;
+  const studentPassword = process.env.DEFAULT_STUDENT_PASSWORD;
+  if (!facultyPassword || facultyPassword.length < 12) {
+    throw new Error('DEFAULT_FACULTY_PASSWORD must be set to at least 12 characters');
+  }
+  if (!studentPassword || studentPassword.length < 12) {
+    throw new Error('DEFAULT_STUDENT_PASSWORD must be set to at least 12 characters');
+  }
+
   const prisma = prismaInstance;
 
   console.log('🌱 Starting to populate real data with Pakistani names...\n');
@@ -418,7 +427,7 @@ export async function populateRealData(prismaInstance: PrismaClient) {
       let user = await prisma.user.findUnique({ where: { username } });
 
       if (!user) {
-        const hashedPassword = await argon2.hash('faculty123');
+        const hashedPassword = await argon2.hash(facultyPassword);
         user = await prisma.user.create({
           data: {
             username,
@@ -540,7 +549,7 @@ export async function populateRealData(prismaInstance: PrismaClient) {
         let user = await prisma.user.findUnique({ where: { username } });
 
         if (!user) {
-          const hashedPassword = await argon2.hash('student123');
+          const hashedPassword = await argon2.hash(studentPassword);
           user = await prisma.user.create({
             data: {
               username,
@@ -659,8 +668,9 @@ export async function populateRealData(prismaInstance: PrismaClient) {
     console.log(`   - Course Allocations: ${allocationCount}`);
     console.log(`   - Sections: ${sections.length}`);
     console.log('\n🔑 Default Passwords:');
-    console.log(`   - Faculty: faculty123`);
-    console.log(`   - Students: student123`);
+    console.log(
+      '   - Credentials use DEFAULT_FACULTY_PASSWORD and DEFAULT_STUDENT_PASSWORD',
+    );
     console.log(`   - Faculty usernames: fac-001, fac-002, etc.`);
     console.log(
       `   - Student usernames: {year}{section}{number} (e.g., 2024a001)`,

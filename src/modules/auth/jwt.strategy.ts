@@ -34,7 +34,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
   async validate(payload: JwtPayload): Promise<SafeUser> {
     try {
-      return await this.userService.findById(payload.sub);
+      return await this.userService.findForAuthentication(payload.sub);
     } catch (err) {
       if (err instanceof NotFoundException) {
         throw new UnauthorizedException();

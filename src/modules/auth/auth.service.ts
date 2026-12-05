@@ -41,7 +41,7 @@ export class AuthService {
     }
 
     if (user.status !== 'active') {
-      throw new UnauthorizedException('Account is inactive');
+      throw new UnauthorizedException('Invalid username or password');
     }
 
     const payload: JwtPayload = {
@@ -65,10 +65,16 @@ export class AuthService {
   }
 
   private async toUserResponse(user: SafeUser): Promise<UserResponse> {
+    const permissions = await this.prisma.rolePermission.findMany({
+      where: { roleId: user.roleId },
+      select: { permission: { select: { name: true } } },
+      orderBy: { permission: { name: 'asc' } },
+    });
     return {
       id: user.id,
       username: user.username,
       portal: await this.getPortal(user.roleId),
+      permissions: permissions.map((mapping) => mapping.permission.name),
     };
   }
 

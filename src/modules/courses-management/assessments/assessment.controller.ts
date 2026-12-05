@@ -8,20 +8,20 @@ import {
   Param,
   UseGuards,
 } from '@nestjs/common';
-import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
-import { RequirePermission } from '../../../../common/decorators/require-permission.decorator';
-import { PERMISSIONS } from '../../../../common/constants/permissions';
-import { CurrentUser } from '../../../../common/decorators/current-user.decorator';
-import type { SafeUser } from '../../../../common/types/user';
-import { AssessmentService } from '../services/assessment.service';
+import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
+import { PERMISSIONS } from '../../../common/constants/permissions';
+import { CurrentUser } from '../../../common/decorators/current-user.decorator';
+import type { SafeUser } from '../../../common/types/user';
+import { AssessmentService } from './assessment.service';
 import {
   CreateAssessmentDto,
   UpdateAssessmentDto,
-} from '../dto/create-assessment.dto';
+} from './dto/create-assessment.dto';
 import {
   BulkMarkEntryDto,
   UpdateStudentMarkDto,
-} from '../dto/student-marks.dto';
+} from './dto/student-marks.dto';
 
 @Controller('faculty/assessments')
 @UseGuards(JwtAuthGuard)

@@ -16,10 +16,10 @@ import { UpdateFacultyDto } from '../dto/update-faculty.dto';
 import { QueryFacultyDto } from '../dto/query-faculty.dto';
 import { UpdateFacultyStatusDto } from '../dto/update-faculty-status.dto';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
-import { RequirePermission } from '../../../../common/decorators/require-permission.decorator';
-import { PERMISSIONS } from '../../../../common/constants/permissions';
 import { CurrentUser } from '../../../../common/decorators/current-user.decorator';
 import type { SafeUser } from '../../../../common/types/user';
+import { RequirePermissions } from '../../../../common/decorators/require-permissions.decorator';
+import { PERMISSIONS } from '../../../../common/constants/permissions';
 
 @Controller('faculty')
 @UseGuards(JwtAuthGuard)
@@ -27,32 +27,35 @@ export class FacultyController {
   constructor(private readonly facultyService: FacultyService) {}
 
   // Create Faculty
-  @RequirePermission(PERMISSIONS.FACULTY_CREATE)
   @Post()
+  @RequirePermissions(PERMISSIONS.FACULTY_CREATE)
   async create(@Body() createFacultyDto: CreateFacultyDto) {
     const data = await this.facultyService.create(createFacultyDto);
     return { success: true, data };
   }
 
   // Get All Faculty
-  @RequirePermission(PERMISSIONS.FACULTY_READ)
   @Get()
+  @RequirePermissions(PERMISSIONS.FACULTY_READ)
   async findAll(@Query() query: QueryFacultyDto) {
     const result = await this.facultyService.findAll(query);
     return { success: true, ...result };
   }
 
   // Get My Faculty Profile
-  @RequirePermission(PERMISSIONS.FACULTY_ME_READ)
   @Get('me')
+  @RequirePermissions(PERMISSIONS.FACULTY_SELF_READ)
   async getMyProfile(@CurrentUser() user: SafeUser) {
     const data = await this.facultyService.findByUserId(user.id);
     return { success: true, data };
   }
 
   // Get My Teaching Load
-  @RequirePermission(PERMISSIONS.FACULTY_ME_READ)
   @Get('me/teaching-load')
+  @RequirePermissions(
+    PERMISSIONS.FACULTY_SELF_READ,
+    PERMISSIONS.COURSE_ALLOCATION_SELF_READ,
+  )
   async getMyTeachingLoad(
     @CurrentUser() user: SafeUser,
     @Query('academicSessionId') academicSessionId?: string,
@@ -66,8 +69,11 @@ export class FacultyController {
   }
 
   // Get My Allocation Details
-  @RequirePermission(PERMISSIONS.FACULTY_ME_READ)
   @Get('me/allocations/:allocationId')
+  @RequirePermissions(
+    PERMISSIONS.FACULTY_SELF_READ,
+    PERMISSIONS.COURSE_ALLOCATION_SELF_READ,
+  )
   async getMyAllocationDetails(
     @CurrentUser() user: SafeUser,
     @Param('allocationId', ParseUUIDPipe) allocationId: string,
@@ -81,8 +87,11 @@ export class FacultyController {
   }
 
   // Get My Allocation Students
-  @RequirePermission(PERMISSIONS.FACULTY_ME_READ)
   @Get('me/allocations/:allocationId/students')
+  @RequirePermissions(
+    PERMISSIONS.FACULTY_SELF_READ,
+    PERMISSIONS.COURSE_ALLOCATION_SELF_READ,
+  )
   async getMyAllocationStudents(
     @CurrentUser() user: SafeUser,
     @Param('allocationId', ParseUUIDPipe) allocationId: string,
@@ -96,16 +105,16 @@ export class FacultyController {
   }
 
   // Get Faculty By ID
-  @RequirePermission(PERMISSIONS.FACULTY_READ)
   @Get(':id')
+  @RequirePermissions(PERMISSIONS.FACULTY_READ)
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.facultyService.findOne(id);
     return { success: true, data };
   }
 
   // Get Faculty Teaching Load
-  @RequirePermission(PERMISSIONS.FACULTY_READ)
   @Get(':id/teaching-load')
+  @RequirePermissions(PERMISSIONS.FACULTY_READ)
   async getTeachingLoad(
     @Param('id', ParseUUIDPipe) id: string,
     @Query('academicSessionId') academicSessionId?: string,
@@ -118,8 +127,8 @@ export class FacultyController {
   }
 
   // Update Faculty
-  @RequirePermission(PERMISSIONS.FACULTY_UPDATE)
   @Patch(':id')
+  @RequirePermissions(PERMISSIONS.FACULTY_UPDATE)
   async update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() updateFacultyDto: UpdateFacultyDto,
@@ -129,8 +138,8 @@ export class FacultyController {
   }
 
   // Update Faculty Status
-  @RequirePermission(PERMISSIONS.FACULTY_UPDATE)
   @Patch(':id/status')
+  @RequirePermissions(PERMISSIONS.FACULTY_UPDATE)
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() updateStatusDto: UpdateFacultyStatusDto,
@@ -140,8 +149,8 @@ export class FacultyController {
   }
 
   // Delete Faculty
-  @RequirePermission(PERMISSIONS.FACULTY_DELETE)
   @Delete(':id')
+  @RequirePermissions(PERMISSIONS.FACULTY_DELETE)
   async remove(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.facultyService.remove(id);
     return { success: true, ...data };

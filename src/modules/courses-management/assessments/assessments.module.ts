@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
-import { AssessmentController } from './controllers/assessment.controller';
-import { AssessmentService } from './services/assessment.service';
+import { AssessmentController } from './assessment.controller';
+import { AssessmentService } from './assessment.service';
 import { DatabaseModule } from '../../../database/database.module';
 
 @Module({

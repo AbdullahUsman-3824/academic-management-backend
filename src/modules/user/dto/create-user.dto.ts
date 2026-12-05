@@ -4,6 +4,7 @@ import {
   IsString,
   IsUUID,
   MinLength,
+  IsIn,
 } from 'class-validator';
 
 export class CreateUserDto {
@@ -13,7 +14,7 @@ export class CreateUserDto {
 
   @IsString()
   @IsNotEmpty()
-  @MinLength(8)
+  @MinLength(12)
   password!: string;
 
   @IsUUID()
@@ -21,5 +22,6 @@ export class CreateUserDto {
 
   @IsString()
   @IsOptional()
+  @IsIn(['active', 'inactive'])
   status?: string;
 }

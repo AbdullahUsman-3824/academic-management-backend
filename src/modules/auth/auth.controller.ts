@@ -16,6 +16,8 @@ import { Public } from '../../common/decorators/public.decorator';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import type { SafeUser } from '../../common/types/user';
+import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
+import { PERMISSIONS } from '../../common/constants/permissions';
 
 @Controller('auth')
 export class AuthController {
@@ -49,6 +51,7 @@ export class AuthController {
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard)
+  @RequirePermissions(PERMISSIONS.AUTH_SELF_LOGOUT)
   logout(@Res({ passthrough: true }) res: Response) {
     res.clearCookie('access_token', {
       httpOnly: true,
@@ -62,6 +65,7 @@ export class AuthController {
   // Get Current User
   @Get('me')
   @UseGuards(JwtAuthGuard)
+  @RequirePermissions(PERMISSIONS.AUTH_SELF_READ)
   getMe(@CurrentUser() user: SafeUser) {
     return this.authService.getMe(user);
   }

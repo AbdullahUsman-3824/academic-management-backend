@@ -4,19 +4,19 @@ import {
   BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
-import { PrismaService } from '../../../../database/prisma.service';
+import { PrismaService } from '../../../database/prisma.service';
 import {
   Prisma,
   CourseEnrollmentStatus,
-} from '../../../../generated/prisma/client';
+} from '../../../generated/prisma/client';
 import {
   CreateAssessmentDto,
   UpdateAssessmentDto,
-} from '../dto/create-assessment.dto';
+} from './dto/create-assessment.dto';
 import {
   BulkMarkEntryDto,
   UpdateStudentMarkDto,
-} from '../dto/student-marks.dto';
+} from './dto/student-marks.dto';
 
 @Injectable()
 export class AssessmentService {
@@ -255,6 +255,7 @@ export class AssessmentService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      await this.lockDraftAssessment(tx, assessment.id);
       const results: Prisma.StudentMarkGetPayload<object>[] = [];
       for (const mark of dto.marks) {
         const enrollment = await this.resolveEnrollment(
@@ -325,30 +326,33 @@ export class AssessmentService {
       throw new NotFoundException('Faculty not found');
     }
 
-    const enrollment = await this.resolveEnrollment(
-      this.prisma,
-      assessment.courseAllocationId,
-      studentId,
-    );
-    return this.prisma.studentMark.upsert({
-      where: {
-        assessmentId_courseEnrollmentId: {
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockDraftAssessment(tx, assessment.id);
+      const enrollment = await this.resolveEnrollment(
+        tx,
+        assessment.courseAllocationId,
+        studentId,
+      );
+      return tx.studentMark.upsert({
+        where: {
+          assessmentId_courseEnrollmentId: {
+            assessmentId,
+            courseEnrollmentId: enrollment.id,
+          },
+        },
+        create: {
           assessmentId,
           courseEnrollmentId: enrollment.id,
+          marksObtained: dto.marksObtained,
+          remarks: dto.remarks,
+          enteredBy: faculty.id,
         },
-      },
-      create: {
-        assessmentId,
-        courseEnrollmentId: enrollment.id,
-        marksObtained: dto.marksObtained,
-        remarks: dto.remarks,
-        enteredBy: faculty.id,
-      },
-      update: {
-        marksObtained: dto.marksObtained,
-        remarks: dto.remarks,
-        updatedBy: faculty.id,
-      },
+        update: {
+          marksObtained: dto.marksObtained,
+          remarks: dto.remarks,
+          updatedBy: faculty.id,
+        },
+      });
     });
   }
 
@@ -368,13 +372,32 @@ export class AssessmentService {
       facultyUserId,
     );
 
-    return this.prisma.assessment.update({
-      where: { id: assessmentId },
-      data: {
-        status: 'submitted',
-        submittedAt: new Date(),
-      },
+    const updated = await this.prisma.assessment.updateMany({
+      where: { id: assessmentId, status: 'draft' },
+      data: { status: 'submitted', submittedAt: new Date() },
     });
+    if (updated.count !== 1) {
+      throw new BadRequestException('Assessment has already been submitted');
+    }
+    return this.prisma.assessment.findUniqueOrThrow({
+      where: { id: assessmentId },
+    });
+  }
+
+  /** Atomically claim the draft row so submitting cannot race with mark writes. */
+  private async lockDraftAssessment(
+    tx: Prisma.TransactionClient,
+    assessmentId: string,
+  ) {
+    const claimed = await tx.assessment.updateMany({
+      where: { id: assessmentId, status: 'draft' },
+      data: { updatedAt: new Date() },
+    });
+    if (claimed.count !== 1) {
+      throw new BadRequestException(
+        'Cannot change marks for a submitted assessment',
+      );
+    }
   }
 
   // Helper: Verify faculty owns the allocation

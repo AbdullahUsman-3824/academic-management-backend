@@ -25,10 +25,10 @@ import { UpdateStudentStatusDto } from '../dto/update-student-status.dto';
 import { QueryStudentsDto } from '../dto/query-students.dto';
 import { QueryStudentMarksDto } from '../dto/query-student-marks.dto';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
-import { RequirePermission } from '../../../../common/decorators/require-permission.decorator';
-import { PERMISSIONS } from '../../../../common/constants/permissions';
 import type { SafeUser } from '../../../../common/types/user';
 import { CurrentUser } from '../../../../common/decorators/current-user.decorator';
+import { RequirePermissions } from '../../../../common/decorators/require-permissions.decorator';
+import { PERMISSIONS } from '../../../../common/constants/permissions';
 
 @Controller('students')
 @UseGuards(JwtAuthGuard)
@@ -39,8 +39,8 @@ export class StudentsController {
   ) {}
 
   // Create Student
-  @RequirePermission(PERMISSIONS.STUDENT_CREATE)
   @Post()
+  @RequirePermissions(PERMISSIONS.STUDENT_CREATE)
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateStudentDto) {
     const data = await this.studentsService.create(dto);
@@ -52,8 +52,8 @@ export class StudentsController {
   }
 
   // Bulk Enroll Students
-  @RequirePermission(PERMISSIONS.STUDENT_CREATE)
   @Post('bulk')
+  @RequirePermissions(PERMISSIONS.STUDENT_CREATE)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB
@@ -82,8 +82,8 @@ export class StudentsController {
   }
 
   // Get All Students
-  @RequirePermission(PERMISSIONS.STUDENT_READ)
   @Get()
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
   async findAll(@Query() query: QueryStudentsDto) {
     const result = await this.studentsService.list(query);
     return {
@@ -94,16 +94,16 @@ export class StudentsController {
   }
 
   // Get Student Options
-  @RequirePermission(PERMISSIONS.STUDENT_READ)
   @Get('options')
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
   async getStudentOptions() {
     const data = await this.studentsService.listOptions();
     return { success: true, data };
   }
 
   // Download Bulk Enrollment Template
-  @RequirePermission(PERMISSIONS.STUDENT_CREATE)
   @Get('bulk/template')
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
   async downloadTemplate(@Res() res: Response) {
     const buffer = await this.studentsService.getBulkTemplate();
 
@@ -119,32 +119,32 @@ export class StudentsController {
   }
 
   // Get My Student Info
-  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   async getMe(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMe(user.id);
     return { success: true, data };
   }
 
   // Get My Dashboard
-  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me/dashboard')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   async getMyDashboard(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyDashboard(user.id);
     return { success: true, data };
   }
 
   // Get My Course Options
-  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me/course-options')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   async getMyCoursesOptions(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyCourseOptions(user.id);
     return { success: true, data };
   }
 
   // Get My Marks
-  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me/marks')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ, PERMISSIONS.STUDENT_MARK_READ)
   async getMyMarks(
     @CurrentUser() user: SafeUser,
     @Query() query: QueryStudentMarksDto,
@@ -154,24 +154,24 @@ export class StudentsController {
   }
 
   // Get My Results
-  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me/results')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   async getMyResults(@CurrentUser() _user: SafeUser) {
     // const data = await this.studentsService.getMyResults(user.id);
     // return { success: true, data };
   }
 
   // Get My Profile
-  @RequirePermission(PERMISSIONS.STUDENT_ME_READ)
   @Get('me/profile')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   async getMyProfile(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyProfile(user.id);
     return { success: true, data };
   }
 
   // Get Student By ID
-  @RequirePermission(PERMISSIONS.STUDENT_READ)
   @Get(':id')
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.studentsService.findOne(id);
     return {
@@ -181,8 +181,8 @@ export class StudentsController {
   }
 
   // Get Student Course Enrollments
-  @RequirePermission(PERMISSIONS.STUDENT_READ)
   @Get(':studentId/course-enrollments')
+  @RequirePermissions(PERMISSIONS.STUDENT_READ, PERMISSIONS.COURSE_ENROLLMENT_READ)
   async getCourseEnrollments(
     @Param('studentId', ParseUUIDPipe) studentId: string,
     @Query() query: StudentCourseEnrollmentsQueryDto,
@@ -195,8 +195,8 @@ export class StudentsController {
   }
 
   // Update Student
-  @RequirePermission(PERMISSIONS.STUDENT_UPDATE)
   @Patch(':id')
+  @RequirePermissions(PERMISSIONS.STUDENT_UPDATE)
   async update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateStudentDto,
@@ -210,8 +210,8 @@ export class StudentsController {
   }
 
   // Update Student Status
-  @RequirePermission(PERMISSIONS.STUDENT_UPDATE)
   @Patch(':id/status')
+  @RequirePermissions(PERMISSIONS.STUDENT_UPDATE)
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateStudentStatusDto,

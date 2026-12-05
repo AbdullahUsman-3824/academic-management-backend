@@ -1,4 +1,13 @@
 export const PERMISSIONS = {
+  // Self-service endpoints are intentionally separate from administrator-wide reads.
+  AUTH_SELF_READ: 'auth:self:read',
+  AUTH_SELF_LOGOUT: 'auth:self:logout',
+  STUDENT_SELF_READ: 'student:self:read',
+  FACULTY_SELF_READ: 'faculty:self:read',
+  COURSE_ALLOCATION_SELF_READ: 'course_allocation:self:read',
+  RESULT_READ: 'result:read',
+  RESULT_IMPORT: 'result:import',
+  RESULT_FINALIZE: 'result:finalize',
   // =====================================================
   // Authentication & User Management
   // =====================================================

@@ -9,18 +9,18 @@ import {
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { AcademicSessionsService } from '../services/academic-sessions.service';
+import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
+import { PERMISSIONS } from '../../../common/constants/permissions';
 import { AcademicSessionStatus } from '../../../generated/prisma/enums';
 import { UpdateAcademicSessionDto } from '../dto/academic-session.dto';
-import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
-import { PERMISSIONS } from '../../../common/constants/permissions';
 
 @Controller('academics/sessions')
 export class AcademicSessionController {
   constructor(private readonly sessionService: AcademicSessionsService) {}
 
   // Get All Academic Sessions
-  @RequirePermission(PERMISSIONS.ACADEMIC_SESSION_READ)
   @Get()
+  @RequirePermissions(PERMISSIONS.ACADEMIC_SESSION_READ)
   findAllSessions(
     @Query('academicYearId', new ParseUUIDPipe({ optional: true }))
     academicYearId?: string,
@@ -30,8 +30,8 @@ export class AcademicSessionController {
   }
 
   // List Sessions For Selection
-  @RequirePermission(PERMISSIONS.ACADEMIC_SESSION_READ)
   @Get('list')
+  @RequirePermissions(PERMISSIONS.ACADEMIC_SESSION_READ)
   listForSelect(
     @Query('academicYearId', new ParseUUIDPipe({ optional: true }))
     academicYearId?: string,
@@ -41,15 +41,15 @@ export class AcademicSessionController {
   }
 
   // Get Academic Session By ID
-  @RequirePermission(PERMISSIONS.ACADEMIC_SESSION_READ)
   @Get(':id')
+  @RequirePermissions(PERMISSIONS.ACADEMIC_SESSION_READ)
   findOneSession(@Param('id', ParseUUIDPipe) id: string) {
     return this.sessionService.findOne(id);
   }
 
   // Update Academic Session
-  @RequirePermission(PERMISSIONS.ACADEMIC_SESSION_UPDATE)
   @Patch(':id')
+  @RequirePermissions(PERMISSIONS.ACADEMIC_SESSION_UPDATE)
   updateSession(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateAcademicSessionDto,
@@ -58,15 +58,15 @@ export class AcademicSessionController {
   }
 
   // Activate Academic Session
-  @RequirePermission(PERMISSIONS.ACADEMIC_SESSION_UPDATE)
   @Post(':id/activate')
+  @RequirePermissions(PERMISSIONS.ACADEMIC_SESSION_UPDATE)
   activateSession(@Param('id', ParseUUIDPipe) id: string) {
     return this.sessionService.activate(id);
   }
 
   // Complete Academic Session
-  @RequirePermission(PERMISSIONS.ACADEMIC_SESSION_UPDATE)
   @Post(':id/complete')
+  @RequirePermissions(PERMISSIONS.ACADEMIC_SESSION_UPDATE)
   completeSession(@Param('id', ParseUUIDPipe) id: string) {
     return this.sessionService.complete(id);
   }
