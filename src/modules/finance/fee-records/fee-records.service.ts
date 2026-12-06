@@ -8,13 +8,16 @@ import { Prisma } from '../../../generated/prisma/client';
 import {
   FeePlanStatus,
   FeeRecordStatus,
+  InstallmentStatus,
 } from '../../../generated/prisma/enums';
 import { QueryFeeRecordsDto } from './dto/query-fee-records.dto';
 import { AssignFeeDto } from './dto/assign-fee.dto';
+import { SplitInstallmentsDto } from './dto/split-installments.dto';
 import {
   amountToPaisa,
   paisaToAmount,
   splitInstallments,
+  splitInstallmentsWhole,
   addMonths,
 } from '../common/money.util';
 import { computeDiscount } from '../common/scholarship.util';
@@ -263,6 +266,21 @@ export class FeeRecordsService {
       ...(query.batchId && { student: { batchId: query.batchId } }),
     };
 
+    // Inclusive due-date window. Records with no due date are outside any
+    // window, so they drop out as soon as one is set.
+    const dueFrom = query.dueFrom
+      ? new Date(`${query.dueFrom.slice(0, 10)}T00:00:00.000Z`)
+      : null;
+    const dueTo = query.dueTo
+      ? new Date(`${query.dueTo.slice(0, 10)}T23:59:59.999Z`)
+      : null;
+    if (dueFrom || dueTo) {
+      where.dueDate = {
+        ...(dueFrom ? { gte: dueFrom } : {}),
+        ...(dueTo ? { lte: dueTo } : {}),
+      };
+    }
+
     // Student search: name / registration number (matches the student
     // management list semantics).
     const search = query.search?.trim();
@@ -304,7 +322,7 @@ export class FeeRecordsService {
         },
       }),
       this.prisma.studentFeeRecord.count({ where }),
-    ]);
+    ], { timeout: 20_000 });
 
     return {
       data,
@@ -347,5 +365,177 @@ export class FeeRecordsService {
       orderBy: { sequence: 'asc' },
     });
     return installments;
+  }
+
+  /**
+   * Split the outstanding fee into 2 or 3 installments.
+   *
+   * Money already collected is never rewritten: installments that carry a
+   * payment keep their amount and only the unpaid tail is re-planned. When
+   * nothing is paid yet the finance desk may set the parts by hand, and they
+   * must add up to the outstanding amount exactly; otherwise the fee is divided
+   * evenly and the last installment absorbs the remainder (100,000 over 3 →
+   * 33,000 + 33,000 + 34,000), so the whole fee is always covered.
+   */
+  async split(
+    recordId: string,
+    dto: SplitInstallmentsDto,
+    actorId?: string,
+  ) {
+    const record = await this.prisma.studentFeeRecord.findUnique({
+      where: { id: recordId },
+      include: { installments: { orderBy: { sequence: 'asc' } } },
+    });
+    if (!record) throw new NotFoundException('Fee record not found');
+    if (record.status === FeeRecordStatus.CANCELLED) {
+      throw new BadRequestException('This fee record is cancelled');
+    }
+
+    const payablePaisa =
+      amountToPaisa(record.netAmount) + amountToPaisa(record.fineAmount);
+    const paidPaisa = amountToPaisa(record.paidAmount);
+    const outstandingPaisa = Math.max(0, payablePaisa - paidPaisa);
+    if (outstandingPaisa <= 0) {
+      throw new BadRequestException(
+        'Nothing is left to split — this fee is already paid.',
+      );
+    }
+
+    const frozen = record.installments.filter(
+      (i) =>
+        amountToPaisa(i.paidAmount) > 0 ||
+        i.status === InstallmentStatus.PAID,
+    );
+    const freeSlots = dto.count - frozen.length;
+    if (freeSlots <= 0) {
+      throw new BadRequestException(
+        `${frozen.length} installment(s) of this fee already have payments, so the plan cannot be reduced to ${dto.count} parts.`,
+      );
+    }
+
+    const frozenRemainingPaisa = frozen.reduce(
+      (sum, i) =>
+        sum +
+        Math.max(
+          0,
+          amountToPaisa(i.amount) +
+            amountToPaisa(i.fineAmount) -
+            amountToPaisa(i.paidAmount),
+        ),
+      0,
+    );
+    const toAllocatePaisa = Math.max(
+      0,
+      outstandingPaisa - frozenRemainingPaisa,
+    );
+
+    let parts: number[];
+    if (dto.amounts?.length) {
+      if (frozen.length > 0) {
+        throw new BadRequestException(
+          'Custom amounts are only possible while no installment has been paid.',
+        );
+      }
+      if (dto.amounts.length !== dto.count) {
+        throw new BadRequestException(
+          `Provide exactly ${dto.count} amounts, or none to split the fee evenly.`,
+        );
+      }
+      parts = dto.amounts.map((a) => amountToPaisa(a));
+      const sum = parts.reduce((a, b) => a + b, 0);
+      if (sum !== outstandingPaisa) {
+        throw new BadRequestException(
+          `The installments must add up to the outstanding fee (PKR ${paisaToAmount(
+            outstandingPaisa,
+          )}), not PKR ${paisaToAmount(sum)}.`,
+        );
+      }
+    } else {
+      parts = [
+        ...frozen.map((i) => amountToPaisa(i.amount)),
+        ...splitInstallmentsWhole(toAllocatePaisa, freeSlots),
+      ];
+    }
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        const kept = record.installments.slice(0, dto.count);
+        const dropped = record.installments.slice(dto.count);
+
+        if (dropped.length > 0) {
+          const droppedIds = dropped.map((d) => d.id);
+          await tx.paymentRecord.updateMany({
+            where: { installmentId: { in: droppedIds } },
+            data: { installmentId: null },
+          });
+          await tx.feeVoucher.updateMany({
+            where: { installmentId: { in: droppedIds } },
+            data: { installmentId: null },
+          });
+          await tx.feeInstallment.deleteMany({ where: { id: { in: droppedIds } } });
+        }
+
+        for (let index = 0; index < dto.count; index++) {
+          const amountPaisa = parts[index];
+          const amount = paisaToAmount(amountPaisa);
+          const dueDate = record.dueDate
+            ? addMonths(record.dueDate, index)
+            : null;
+          const row = kept[index];
+
+          if (row) {
+            const rowPaidPaisa = amountToPaisa(row.paidAmount);
+            await tx.feeInstallment.update({
+              where: { id: row.id },
+              data: {
+                amount,
+                dueDate,
+                status:
+                  rowPaidPaisa >= amountPaisa
+                    ? InstallmentStatus.PAID
+                    : rowPaidPaisa > 0
+                      ? InstallmentStatus.PARTIAL
+                      : InstallmentStatus.PENDING,
+              },
+            });
+          } else {
+            await tx.feeInstallment.create({
+              data: {
+                studentFeeRecordId: record.id,
+                sequence: index + 1,
+                amount,
+                dueDate,
+                status: InstallmentStatus.PENDING,
+              },
+            });
+          }
+        }
+
+        await tx.studentFeeRecord.update({
+          where: { id: record.id },
+          data: { installmentCount: dto.count },
+        });
+
+        await tx.auditLog.create({
+          data: auditEntry({
+            entity: 'FeeInstallment',
+            entityId: record.id,
+            action: 'split',
+            actorId,
+            amount: paisaToAmount(outstandingPaisa),
+            afterJson: {
+              count: dto.count,
+              amounts: parts.map((p) => paisaToAmount(p)),
+            },
+          }),
+        });
+
+        return tx.feeInstallment.findMany({
+          where: { studentFeeRecordId: record.id },
+          orderBy: { sequence: 'asc' },
+        });
+      },
+      { timeout: 60_000 },
+    );
   }
 }

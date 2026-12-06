@@ -112,6 +112,9 @@ export class StudentFeesService {
     const voucher = await this.prisma.feeVoucher.findFirst({
       where: {
         status: VoucherStatus.ISSUED,
+        // A class whose challans the finance desk stopped stays invisible
+        // until it is reopened.
+        blocked: false,
         studentFeeRecord: { studentId },
         validFrom: { lte: now },
         validUntil: { gte: now },
@@ -201,6 +204,7 @@ export class StudentFeesService {
       select: {
         id: true,
         status: true,
+        blocked: true,
         validFrom: true,
         validUntil: true,
         snapshotJson: true,
@@ -215,6 +219,13 @@ export class StudentFeesService {
       return { error: 'This challan is already paid', status: 409 };
     }
     const now = new Date();
+    if (voucher.blocked) {
+      return {
+        error:
+          'This challan is temporarily stopped by the Finance department. Please check again later.',
+        status: 403,
+      };
+    }
     if (
       voucher.status !== VoucherStatus.ISSUED ||
       now < voucher.validFrom ||

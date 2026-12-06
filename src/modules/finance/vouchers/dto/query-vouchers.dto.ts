@@ -19,6 +19,11 @@ export class QueryVouchersDto {
   @IsUUID()
   studentFeeRecordId?: string;
 
+  /** Every challan belonging to one student, across their fee records. */
+  @IsOptional()
+  @IsUUID()
+  studentId?: string;
+
   @IsOptional()
   @IsUUID()
   installmentId?: string;

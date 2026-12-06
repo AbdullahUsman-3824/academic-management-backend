@@ -12,12 +12,45 @@ import { UpdateFeePlanDto } from './dto/update-fee-plan.dto';
 import { CopyFeePlanDto } from './dto/copy-fee-plan.dto';
 import { QueryFeePlansDto } from './dto/query-fee-plans.dto';
 import { auditEntry } from '../common/audit.util';
+import { amountToPaisa, paisaToAmount } from '../common/money.util';
 
 type TxClient = Prisma.TransactionClient;
 
 @Injectable()
 export class FeePlansService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * The fee components ARE the challan's DESCRIPTION rows, so they must account
+   * for the whole fee — nothing left over and nothing invented at print time.
+   */
+  private assertComponents(
+    totalAmount: number,
+    components?: Array<{ name: string; amount: number }> | null,
+  ) {
+    if (!components?.length) return;
+
+    if (components.some((c) => !c.name?.trim())) {
+      throw new BadRequestException(
+        'Every challan description row needs a name, or remove the empty row.',
+      );
+    }
+
+    const rowsPaisa = components.reduce(
+      (sum, c) => sum + amountToPaisa(c.amount ?? 0),
+      0,
+    );
+    const totalPaisa = amountToPaisa(totalAmount);
+    if (rowsPaisa !== totalPaisa) {
+      throw new BadRequestException(
+        `Challan description rows add up to PKR ${paisaToAmount(
+          rowsPaisa,
+        )} but the total fee is PKR ${paisaToAmount(
+          totalPaisa,
+        )}. Adjust the rows so they match the total.`,
+      );
+    }
+  }
 
   private async assertStructure(
     client: TxClient | PrismaService,
@@ -128,6 +161,8 @@ export class FeePlansService {
       );
     }
 
+    this.assertComponents(dto.totalAmount, dto.components);
+
     return this.prisma.$transaction(async (tx) => {
       const plan = await tx.batchFeePlan.create({
         data: {
@@ -189,7 +224,7 @@ export class FeePlansService {
         },
       }),
       this.prisma.batchFeePlan.count({ where }),
-    ]);
+    ], { timeout: 20_000 });
 
     return {
       data,
@@ -216,6 +251,15 @@ export class FeePlansService {
       where: { id },
     });
     if (!existing) throw new NotFoundException('Fee plan not found');
+
+    this.assertComponents(
+      dto.totalAmount ?? Number(existing.totalAmount),
+      dto.components ??
+        ((existing.components as
+          | Array<{ name: string; amount: number }>
+          | null) ??
+          undefined),
+    );
 
     return this.prisma.$transaction(async (tx) => {
       const plan = await tx.batchFeePlan.update({
@@ -312,6 +356,15 @@ export class FeePlansService {
       );
     }
 
+    this.assertComponents(
+      dto.totalAmount ?? Number(source.totalAmount),
+      dto.components ??
+        ((source.components as
+          | Array<{ name: string; amount: number }>
+          | null) ??
+          undefined),
+    );
+
     return this.prisma.$transaction(async (tx) => {
       const plan = await tx.batchFeePlan.create({
         data: {
@@ -326,7 +379,8 @@ export class FeePlansService {
           graceDays: source.graceDays,
           dailyFineAmount: source.dailyFineAmount,
           fineCap: source.fineCap,
-          components: (source.components ?? undefined) as Prisma.InputJsonValue,
+          components: ((dto.components ?? source.components ??
+            undefined) as unknown) as Prisma.InputJsonValue,
           status: FeePlanStatus.DRAFT,
         },
       });

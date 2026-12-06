@@ -23,9 +23,10 @@ export class GrantScholarshipDto {
   @IsUUID()
   studentId!: string;
 
+  @IsOptional()
   @IsString()
   @MaxLength(150)
-  title!: string;
+  title?: string;
 
   @IsEnum(ScholarshipType)
   type!: ScholarshipType;

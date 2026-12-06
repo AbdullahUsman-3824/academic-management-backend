@@ -43,6 +43,15 @@ export class ScholarshipsController {
     return { success: true, data: result.data, meta: result.meta };
   }
 
+  // The fee a student is currently carrying (shown before granting a discount).
+  // Declared before ':id' so the literal path is not swallowed by the param.
+  @RequirePermissions(PERMISSIONS.SCHOLARSHIP_READ)
+  @Get('current-fee')
+  async currentFee(@Query('studentId', ParseUUIDPipe) studentId: string) {
+    const data = await this.service.currentFee(studentId);
+    return { success: true, data };
+  }
+
   // Get one scholarship (admin, finance)
   @RequirePermissions(PERMISSIONS.SCHOLARSHIP_READ)
   @Get(':id')

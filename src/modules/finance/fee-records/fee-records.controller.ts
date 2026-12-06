@@ -18,6 +18,7 @@ import type { SafeUser } from '../../../common/types/user';
 import { FeeRecordsService } from './fee-records.service';
 import { AssignFeeDto } from './dto/assign-fee.dto';
 import { QueryFeeRecordsDto } from './dto/query-fee-records.dto';
+import { SplitInstallmentsDto } from './dto/split-installments.dto';
 
 @Controller('finance/fee-records')
 @UseGuards(JwtAuthGuard)
@@ -55,5 +56,18 @@ export class FeeRecordsController {
   async installments(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.service.getInstallments(id);
     return { success: true, data };
+  }
+
+  // Split the outstanding fee into 2 or 3 installments (finance, admin)
+  @RequirePermissions(PERMISSIONS.FEE_INSTALLMENT_UPDATE)
+  @Post(':id/installments')
+  @HttpCode(HttpStatus.OK)
+  async split(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SplitInstallmentsDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.split(id, dto, user.id);
+    return { success: true, message: 'Installment plan saved', data };
   }
 }

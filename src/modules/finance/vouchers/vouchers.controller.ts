@@ -23,6 +23,11 @@ import { IssueVoucherDto } from './dto/issue-voucher.dto';
 import { ReissueVoucherDto } from './dto/reissue-voucher.dto';
 import { ApplyFineDto } from './dto/apply-fine.dto';
 import { QueryVouchersDto } from './dto/query-vouchers.dto';
+import {
+  ClassBlockDto,
+  ClassScopeDto,
+  ClassVisibilityDto,
+} from './dto/class-vouchers.dto';
 
 @Controller('finance/vouchers')
 @UseGuards(JwtAuthGuard)
@@ -44,6 +49,95 @@ export class VouchersController {
   async findAll(@Query() query: QueryVouchersDto) {
     const result = await this.service.findAll(query);
     return { success: true, data: result.data, meta: result.meta };
+  }
+
+  // ── Class-level challan control ───────────────────────────────────────────
+  // Declared before the ':id' routes so the literal paths are not swallowed.
+
+  // Batch + section rollup (finance, admin)
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
+  @Get('classes')
+  async classes() {
+    const result = await this.service.listClasses();
+    return { success: true, data: result.data };
+  }
+
+  // Issue challans for a whole class (finance)
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_ISSUE)
+  @Post('classes/issue')
+  @HttpCode(HttpStatus.OK)
+  async issueClass(
+    @Body() dto: ClassScopeDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.issueClass(dto, user.id);
+    return {
+      success: true,
+      message: `${data.issued} challan(s) issued for ${data.students} student(s)`,
+      data,
+    };
+  }
+
+  // Show the class's challans to students between two dates (finance)
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_UPDATE)
+  @Post('classes/visibility')
+  @HttpCode(HttpStatus.OK)
+  async classVisibility(
+    @Body() dto: ClassVisibilityDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.setClassVisibility(dto, user.id);
+    return {
+      success: true,
+      message: `Challans visible to students for ${data.updated} fee record(s)`,
+      data,
+    };
+  }
+
+  // Stop / reopen the class's challans (finance)
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_UPDATE)
+  @Post('classes/block')
+  @HttpCode(HttpStatus.OK)
+  async classBlock(
+    @Body() dto: ClassBlockDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.setClassBlocked(dto, user.id);
+    return {
+      success: true,
+      message: dto.blocked
+        ? `Stopped ${data.updated} challan(s) for this class`
+        : `Reopened ${data.updated} challan(s) for this class`,
+      data,
+    };
+  }
+
+  // Print every live challan of a class as one document
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_PRINT)
+  @Get('classes/print')
+  async printClass(
+    @Query('batchId', ParseUUIDPipe) batchId: string,
+    @CurrentUser() user: SafeUser,
+    @Res() res: Response,
+    @Query('sectionId') sectionId?: string,
+  ) {
+    const html = await this.service.printClassHtml(
+      { batchId, ...(sectionId ? { sectionId } : {}) },
+      user.id,
+    );
+    res.type('html').send(html);
+  }
+
+  // Print one student's live challans as one document
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_PRINT)
+  @Get('print-student')
+  async printStudent(
+    @Query('studentId', ParseUUIDPipe) studentId: string,
+    @CurrentUser() user: SafeUser,
+    @Res() res: Response,
+  ) {
+    const html = await this.service.printStudentHtml(studentId, user.id);
+    res.type('html').send(html);
   }
 
   // Get one challan (finance, admin)

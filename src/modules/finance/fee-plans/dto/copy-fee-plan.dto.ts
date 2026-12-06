@@ -4,11 +4,15 @@ import {
   IsOptional,
   IsNumber,
   IsInt,
+  IsArray,
   Min,
   Max,
   IsDateString,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
+import { FeeComponentDto } from './create-fee-plan.dto';
 
 /**
  * Copy an existing fee plan to a new batch + session + semester (the "Copy
@@ -51,4 +55,11 @@ export class CopyFeePlanDto {
   @IsOptional()
   @IsDateString()
   dueDate?: string;
+
+  /** Overrides the source plan's challan description rows when provided. */
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => FeeComponentDto)
+  components?: FeeComponentDto[];
 }

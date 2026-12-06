@@ -180,6 +180,122 @@ export class UserService {
     });
   }
 
+  /**
+   * Permanently delete a user account.
+   *
+   * Finance operators are interchangeable — one issues a challan, another
+   * records a payment, a third sets a due date — and the college, not the
+   * individual, owns that work. So an account is always deletable and nothing
+   * it did is lost or blocked:
+   *  - every voucher/payment/audit/approval row stays in the database;
+   *  - the operator's username is snapshotted as text onto the challans and
+   *    payments they handled, so the money trail still says who did it after
+   *    the login is gone (the user FK itself is cleared);
+   *  - the deletion is written to the audit trail by the acting admin.
+   *
+   * Two safety rails remain: nobody deletes the account they are signed in on,
+   * and the last admin account cannot be removed (that would lock everyone out
+   * of the portal).
+   */
+  async remove(id: string, actorId?: string): Promise<SafeUser> {
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        username: true,
+        role: { select: { name: true } },
+      },
+    });
+
+    if (!user) {
+      throw new NotFoundException(`User with id ${id} not found`);
+    }
+
+    if (user.id === actorId) {
+      throw new BadRequestException('You cannot delete your own account.');
+    }
+
+    if (user.role?.name === ROLES.ADMIN) {
+      const adminCount = await this.prisma.user.count({
+        where: { role: { name: ROLES.ADMIN } },
+      });
+      if (adminCount <= 1) {
+        throw new BadRequestException(
+          'This is the only admin account left — deleting it would lock everyone out of the portal.',
+        );
+      }
+    }
+
+    const [facultyProfiles, studentProfiles] = await Promise.all([
+      this.prisma.faculty.count({ where: { userId: id } }),
+      this.prisma.student.count({ where: { userId: id } }),
+    ]);
+    if (facultyProfiles > 0 || studentProfiles > 0) {
+      throw new BadRequestException(
+        `"${user.username}" is the login of a ${
+          facultyProfiles > 0 ? 'faculty' : 'student'
+        } profile. Remove that profile in ${
+          facultyProfiles > 0 ? 'Faculty' : 'Student'
+        } Management instead.`,
+      );
+    }
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        // One statement per table: keep the operator's name on the money trail
+        // and drop the live FK in the same write. Each round trip to this
+        // database costs seconds, so the statements are kept minimal and the
+        // timeout generous.
+        await tx.feeVoucher.updateMany({
+          where: { issuedById: id },
+          data: { issuedById: null, issuedByName: user.username },
+        });
+        await tx.feeVoucher.updateMany({
+          where: { printedById: id },
+          data: { printedById: null, printedByName: user.username },
+        });
+        await tx.paymentRecord.updateMany({
+          where: { receivedById: id },
+          data: { receivedById: null, receivedByName: user.username },
+        });
+        await tx.auditLog.updateMany({
+          where: { actorId: id },
+          data: { actorId: null },
+        });
+        await tx.scholarship.updateMany({
+          where: { approvedById: id },
+          data: { approvedById: null },
+        });
+        await tx.semesterDueDate.updateMany({
+          where: { setById: id },
+          data: { setById: null },
+        });
+        await tx.studentCourseResult.updateMany({
+          where: { finalizedBy: id },
+          data: { finalizedBy: null },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            entity: 'User',
+            entityId: id,
+            action: 'delete',
+            actorId: actorId ?? null,
+            remarks: `Deleted account "${user.username}" (${
+              user.role?.name ?? 'no role'
+            })`,
+          },
+        });
+
+        return tx.user.delete({
+          where: { id },
+          omit: { passwordHash: true },
+        });
+      },
+      { timeout: 120_000 },
+    );
+  }
+
   async verifyPassword(user: User, plainPassword: string): Promise<boolean> {
     return argon2.verify(user.passwordHash, plainPassword);
   }

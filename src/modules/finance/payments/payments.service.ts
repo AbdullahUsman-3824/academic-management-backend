@@ -33,6 +33,19 @@ export class PaymentsService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
+   * Cashier username kept as text on the payment, so the receipt still says who
+   * took the money after that finance account is deleted.
+   */
+  private async actorName(actorId?: string): Promise<string | null> {
+    if (!actorId) return null;
+    const actor = await this.prisma.user.findUnique({
+      where: { id: actorId },
+      select: { username: true },
+    });
+    return actor?.username ?? null;
+  }
+
+  /**
    * Apply (sign = +1) or roll back (sign = -1) a VERIFIED payment's amount to
    * the installment, the fee record, and — if fully settled — the voucher.
    */
@@ -70,6 +83,51 @@ export class PaymentsService {
           data: { paidAmount: paisaToAmount(newPaid), status },
         });
       }
+    } else {
+      // Money handed over for the fee as a whole is applied to the
+      // installments oldest-first (newest-first when reversing), otherwise the
+      // schedule would keep saying "pending" after the student has paid.
+      const rows = await tx.feeInstallment.findMany({
+        where: { studentFeeRecordId: payment.studentFeeRecordId },
+        orderBy: { sequence: sign === 1 ? 'asc' : 'desc' },
+      });
+
+      let left = Math.abs(delta);
+      for (const inst of rows) {
+        if (left <= 0) break;
+        const payable =
+          amountToPaisa(inst.amount) + amountToPaisa(inst.fineAmount);
+        const paidPaisa = amountToPaisa(inst.paidAmount);
+        const take =
+          sign === 1
+            ? Math.min(Math.max(0, payable - paidPaisa), left)
+            : Math.min(paidPaisa, left);
+        if (take <= 0) continue;
+
+        const newPaid = paidPaisa + take * sign;
+        await tx.feeInstallment.update({
+          where: { id: inst.id },
+          data: {
+            paidAmount: paisaToAmount(Math.max(0, newPaid)),
+            status:
+              newPaid <= 0
+                ? InstallmentStatus.PENDING
+                : newPaid >= payable
+                  ? InstallmentStatus.PAID
+                  : InstallmentStatus.PARTIAL,
+          },
+        });
+        left -= take;
+      }
+
+      installmentFullyPaid =
+        rows.length > 0 &&
+        (await tx.feeInstallment.count({
+          where: {
+            studentFeeRecordId: payment.studentFeeRecordId,
+            status: { not: InstallmentStatus.PAID },
+          },
+        })) === 0;
     }
 
     const rec = await tx.studentFeeRecord.findUnique({
@@ -107,6 +165,8 @@ export class PaymentsService {
   }
 
   async record(dto: RecordPaymentDto, actorId?: string): Promise<PaymentRecord> {
+    const receivedByName = await this.actorName(actorId);
+
     return this.prisma.$transaction(async (tx) => {
       const record = await tx.studentFeeRecord.findUnique({
         where: { id: dto.studentFeeRecordId },
@@ -115,6 +175,18 @@ export class PaymentsService {
       if (!record) throw new NotFoundException('Fee record not found');
       if (record.status === FeeRecordStatus.CANCELLED) {
         throw new BadRequestException('Fee record is cancelled');
+      }
+
+      // Finance may add a late fine while taking this payment. Fold it into the
+      // fee record's fine first, so the remaining-balance guard below (and the
+      // CASH settlement, which re-reads the row) already account for it.
+      let recordFinePaisa = amountToPaisa(record.fineAmount);
+      if (dto.fineAmount && dto.fineAmount > 0) {
+        recordFinePaisa += amountToPaisa(dto.fineAmount);
+        await tx.studentFeeRecord.update({
+          where: { id: record.id },
+          data: { fineAmount: paisaToAmount(recordFinePaisa) },
+        });
       }
 
       let effectiveInstallmentId: string | null = dto.installmentId ?? null;
@@ -154,7 +226,7 @@ export class PaymentsService {
       } else {
         remainingPaisa =
           amountToPaisa(record.netAmount) +
-          amountToPaisa(record.fineAmount) -
+          recordFinePaisa -
           amountToPaisa(record.paidAmount);
       }
       if (amountPaisa > remainingPaisa) {
@@ -178,7 +250,8 @@ export class PaymentsService {
           transactionRef: dto.transactionRef,
           bankName: dto.bankName,
           paidAt: new Date(dto.paidAt),
-          receivedById: actorId as string,
+          receivedById: actorId ?? null,
+          receivedByName,
           status: initialStatus,
           remarks: dto.remarks,
         },
@@ -200,7 +273,7 @@ export class PaymentsService {
       });
 
       return payment;
-    });
+    }, { timeout: 60_000 });
   }
 
   async verify(id: string, actorId?: string): Promise<PaymentRecord> {
@@ -251,7 +324,7 @@ export class PaymentsService {
       });
 
       return updated;
-    });
+    }, { timeout: 60_000 });
   }
 
   async findAll(query: QueryPaymentsDto) {
@@ -282,7 +355,7 @@ export class PaymentsService {
         },
       }),
       this.prisma.paymentRecord.count({ where }),
-    ]);
+    ], { timeout: 20_000 });
 
     return {
       data,

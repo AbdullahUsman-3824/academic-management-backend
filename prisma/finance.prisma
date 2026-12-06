@@ -243,10 +243,20 @@ model FeeVoucher {
   // Frozen breakdown used for printing/reprinting.
   snapshotJson       Json          @map("snapshot_json")
   status             VoucherStatus @default(ISSUED)
+  // Temporary block set by the finance desk for a whole class ("stop challan").
+  // The challan stays valid and can be reopened; while blocked it is hidden
+  // from the student portal. Visibility dates (validFrom/validUntil) are the
+  // separate "show challan till date" control.
+  blocked            Boolean       @default(false)
   reissuedFromId     String?       @map("reissued_from_id") @db.Uuid
   printedAt          DateTime?     @map("printed_at")
   printedById        String?       @map("printed_by_id") @db.Uuid
-  issuedById         String        @map("issued_by_id") @db.Uuid
+  issuedById         String?       @map("issued_by_id") @db.Uuid
+  // The operator's username is snapshotted as text, so the money trail keeps
+  // saying who issued/printed the challan even after that finance account is
+  // deleted. The FK is optional for the same reason.
+  issuedByName       String?       @map("issued_by_name") @db.VarChar(150)
+  printedByName      String?       @map("printed_by_name") @db.VarChar(150)
   createdAt          DateTime      @default(now()) @map("created_at")
   updatedAt          DateTime?     @updatedAt @map("updated_at")
 
@@ -254,7 +264,7 @@ model FeeVoucher {
   installment      FeeInstallment?  @relation(fields: [installmentId], references: [id])
   reissuedFrom     FeeVoucher?      @relation("VoucherReissueChain", fields: [reissuedFromId], references: [id])
   reissuedTo       FeeVoucher[]     @relation("VoucherReissueChain")
-  issuedBy         User             @relation("VoucherIssuedBy", fields: [issuedById], references: [id])
+  issuedBy         User?            @relation("VoucherIssuedBy", fields: [issuedById], references: [id])
   printedBy        User?            @relation("VoucherPrintedBy", fields: [printedById], references: [id])
   payments         PaymentRecord[]
 
@@ -278,7 +288,9 @@ model PaymentRecord {
   transactionRef     String?       @map("transaction_ref")
   bankName           String?       @map("bank_name")
   paidAt             DateTime      @map("paid_at")
-  receivedById       String        @map("received_by_id") @db.Uuid
+  receivedById       String?       @map("received_by_id") @db.Uuid
+  // Cashier identity kept as text — see FeeVoucher.issuedByName.
+  receivedByName     String?       @map("received_by_name") @db.VarChar(150)
   status             PaymentStatus @default(PENDING)
   remarks            String?       @db.VarChar(500)
   createdAt          DateTime      @default(now()) @map("created_at")
@@ -287,7 +299,7 @@ model PaymentRecord {
   studentFeeRecord StudentFeeRecord @relation(fields: [studentFeeRecordId], references: [id])
   voucher          FeeVoucher?      @relation(fields: [voucherId], references: [id])
   installment      FeeInstallment?  @relation(fields: [installmentId], references: [id])
-  receivedBy       User             @relation("PaymentReceivedBy", fields: [receivedById], references: [id])
+  receivedBy       User?            @relation("PaymentReceivedBy", fields: [receivedById], references: [id])
 
   @@index([studentFeeRecordId])
   @@index([voucherId])

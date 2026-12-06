@@ -9,11 +9,22 @@ import {
   ScholarshipType,
   ScholarshipScope,
   ScholarshipStatus,
+  FeeRecordStatus,
+  InstallmentStatus,
 } from '../../../generated/prisma/enums';
 import { GrantScholarshipDto } from './dto/grant-scholarship.dto';
 import { UpdateScholarshipDto } from './dto/update-scholarship.dto';
 import { QueryScholarshipsDto } from './dto/query-scholarships.dto';
 import { auditEntry } from '../common/audit.util';
+import {
+  amountToPaisa,
+  paisaToAmount,
+  splitInstallments,
+} from '../common/money.util';
+import {
+  computeDiscount,
+  type FeeComponentInput,
+} from '../common/scholarship.util';
 
 type TxClient = Prisma.TransactionClient;
 
@@ -65,44 +76,230 @@ export class ScholarshipsService {
       dto.effectiveUntilSemesterId,
     ]);
 
-    return this.prisma.$transaction(async (tx) => {
-      const scholarship = await tx.scholarship.create({
-        data: {
-          studentId: dto.studentId,
-          title: dto.title.trim(),
-          type: dto.type,
-          value: dto.value,
-          scope,
-          componentLabel:
-            scope === ScholarshipScope.COMPONENT
-              ? dto.componentLabel?.trim()
-              : null,
-          recurring: dto.recurring ?? true,
-          effectiveFromSemesterId: dto.effectiveFromSemesterId ?? null,
-          effectiveUntilSemesterId: dto.effectiveUntilSemesterId ?? null,
-          status: dto.status ?? ScholarshipStatus.ACTIVE,
-          reason: dto.reason?.trim(),
-          approvedById: actorId ?? null,
-        },
-      });
-
-      await tx.auditLog.create({
-        data: auditEntry({
-          entity: 'Scholarship',
-          entityId: scholarship.id,
-          action: 'grant',
-          actorId,
-          amount: scholarship.value.toString(),
-          afterJson: {
-            type: scholarship.type,
-            scope: scholarship.scope,
-            recurring: scholarship.recurring,
+    return this.prisma.$transaction(
+      async (tx) => {
+        const scholarship = await tx.scholarship.create({
+          data: {
+            studentId: dto.studentId,
+            title: dto.title?.trim() || this.deriveTitle(dto.type, dto.value),
+            type: dto.type,
+            value: dto.value,
+            scope,
+            componentLabel:
+              scope === ScholarshipScope.COMPONENT
+                ? dto.componentLabel?.trim()
+                : null,
+            recurring: dto.recurring ?? true,
+            effectiveFromSemesterId: dto.effectiveFromSemesterId ?? null,
+            effectiveUntilSemesterId: dto.effectiveUntilSemesterId ?? null,
+            status: dto.status ?? ScholarshipStatus.ACTIVE,
+            reason: dto.reason?.trim(),
+            approvedById: actorId ?? null,
           },
-        }),
-      });
+        });
 
-      return scholarship;
+        await tx.auditLog.create({
+          data: auditEntry({
+            entity: 'Scholarship',
+            entityId: scholarship.id,
+            action: 'grant',
+            actorId,
+            amount: scholarship.value.toString(),
+            afterJson: {
+              type: scholarship.type,
+              scope: scholarship.scope,
+              recurring: scholarship.recurring,
+            },
+          }),
+        });
+
+        // The grant takes effect on the student's current fee immediately, so
+        // the "new payable amount" the finance user typed is what they see.
+        const appliedTo = await this.applyToCurrentRecord(tx, dto.studentId);
+
+        return { ...scholarship, appliedTo };
+      },
+      { timeout: 30_000 },
+    );
+  }
+
+  /**
+   * Human-readable title for grants created without one (the UI no longer asks
+   * for a title — it only sets type + amount).
+   */
+  private deriveTitle(type: ScholarshipType, value: number): string {
+    return type === ScholarshipType.PERCENTAGE
+      ? `Scholarship ${value}%`
+      : `Scholarship PKR ${Number(value).toLocaleString('en-US')}`;
+  }
+
+  /**
+   * Re-compute the discount on the student's open fee record (if any) so the
+   * scholarship is visible right away instead of only on the next assignment.
+   * Already-paid money is never discounted away: the net amount is floored at
+   * what has been paid. Installment amounts are re-split across the still
+   * unpaid ones; paid/partial installments are left untouched.
+   */
+  private async applyToCurrentRecord(tx: TxClient, studentId: string) {
+    const record = await tx.studentFeeRecord.findFirst({
+      where: {
+        studentId,
+        status: {
+          in: [
+            FeeRecordStatus.PENDING,
+            FeeRecordStatus.PARTIAL,
+            FeeRecordStatus.OVERDUE,
+          ],
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        installments: { orderBy: { sequence: 'asc' } },
+        batchFeePlan: { select: { semester: { select: { number: true } } } },
+      },
     });
+    if (!record) return null;
+
+    const semesterNumber = record.batchFeePlan?.semester?.number;
+    const scholarships = await tx.scholarship.findMany({
+      where: { studentId, status: ScholarshipStatus.ACTIVE, recurring: true },
+      select: {
+        id: true,
+        title: true,
+        type: true,
+        value: true,
+        scope: true,
+        componentLabel: true,
+        effectiveFromSemester: { select: { number: true } },
+        effectiveUntilSemester: { select: { number: true } },
+      },
+    });
+
+    const applicable = scholarships.filter((s) => {
+      const from = s.effectiveFromSemester?.number ?? -Infinity;
+      const until = s.effectiveUntilSemester?.number ?? Infinity;
+      if (semesterNumber === undefined) return true;
+      return semesterNumber >= from && semesterNumber <= until;
+    });
+
+    const totalPaisa = amountToPaisa(record.totalAmount);
+    const paidPaisa = amountToPaisa(record.paidAmount);
+    const components = (record.componentsSnapshot ??
+      null) as FeeComponentInput[] | null;
+
+    const { discountPaisa, netPaisa, applied } = computeDiscount(
+      totalPaisa,
+      components,
+      applicable.map((s) => ({
+        id: s.id,
+        title: s.title,
+        type: s.type,
+        value: s.value,
+        scope: s.scope,
+        componentLabel: s.componentLabel,
+      })),
+    );
+
+    const newNetPaisa = Math.max(netPaisa, paidPaisa);
+    const newDiscountPaisa = totalPaisa - newNetPaisa;
+
+    const nextStatus =
+      newNetPaisa <= paidPaisa
+        ? FeeRecordStatus.PAID
+        : record.status === FeeRecordStatus.OVERDUE
+          ? FeeRecordStatus.OVERDUE
+          : paidPaisa > 0
+            ? FeeRecordStatus.PARTIAL
+            : FeeRecordStatus.PENDING;
+
+    await tx.studentFeeRecord.update({
+      where: { id: record.id },
+      data: {
+        discountAmount: paisaToAmount(newDiscountPaisa),
+        netAmount: paisaToAmount(newNetPaisa),
+        scholarshipSnapshot: applied as unknown as Prisma.InputJsonValue,
+        status: nextStatus,
+      },
+    });
+
+    const pending = record.installments.filter(
+      (i) =>
+        i.status === InstallmentStatus.PENDING ||
+        i.status === InstallmentStatus.OVERDUE,
+    );
+    const remainingPaisa = Math.max(0, newNetPaisa - paidPaisa);
+    if (pending.length > 0) {
+      const parts = splitInstallments(remainingPaisa, pending.length);
+      for (const [index, inst] of pending.entries()) {
+        await tx.feeInstallment.update({
+          where: { id: inst.id },
+          data: { amount: paisaToAmount(parts[index]) },
+        });
+      }
+    }
+
+    return {
+      recordId: record.id,
+      semesterNumber: record.batchFeePlan?.semester?.number ?? null,
+      previousNet: record.netAmount.toString(),
+      netAmount: paisaToAmount(newNetPaisa),
+      discountAmount: paisaToAmount(newDiscountPaisa),
+      status: nextStatus,
+    };
+  }
+
+  /**
+   * The fee the student is currently carrying — shown in the grant dialog so
+   * finance can see the "previous fee" before setting the new payable amount.
+   */
+  async currentFee(studentId: string) {
+    const student = await this.prisma.student.findUnique({
+      where: { id: studentId },
+      select: { id: true },
+    });
+    if (!student) throw new NotFoundException('Student not found');
+
+    const record = await this.prisma.studentFeeRecord.findFirst({
+      where: {
+        studentId,
+        status: {
+          in: [
+            FeeRecordStatus.PENDING,
+            FeeRecordStatus.PARTIAL,
+            FeeRecordStatus.OVERDUE,
+          ],
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        totalAmount: true,
+        discountAmount: true,
+        paidAmount: true,
+        netAmount: true,
+        dueDate: true,
+        installmentCount: true,
+        status: true,
+        batchFeePlan: {
+          select: { name: true, semester: { select: { number: true } } },
+        },
+      },
+    });
+
+    if (!record) return null;
+
+    return {
+      recordId: record.id,
+      planName: record.batchFeePlan?.name ?? null,
+      semesterNumber: record.batchFeePlan?.semester?.number ?? null,
+      totalAmount: record.totalAmount.toString(),
+      discountAmount: record.discountAmount.toString(),
+      paidAmount: record.paidAmount.toString(),
+      currentPayable: record.netAmount.toString(),
+      dueDate: record.dueDate,
+      installmentCount: record.installmentCount,
+      status: record.status,
+    };
   }
 
   async findAll(query: QueryScholarshipsDto) {
@@ -132,7 +329,7 @@ export class ScholarshipsService {
         },
       }),
       this.prisma.scholarship.count({ where }),
-    ]);
+    ], { timeout: 20_000 });
 
     return {
       data,

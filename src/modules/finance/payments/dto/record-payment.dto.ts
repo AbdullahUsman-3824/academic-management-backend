@@ -31,6 +31,16 @@ export class RecordPaymentDto {
   @Min(0.01)
   amount!: number;
 
+  /**
+   * Optional late fine the finance desk adds while recording this payment.
+   * It is added to the fee record's fine (making it part of what is owed)
+   * before the over-payment guard runs, so the payment may cover it.
+   */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  fineAmount?: number;
+
   @IsEnum(PaymentMethod)
   method!: PaymentMethod;
 

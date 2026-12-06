@@ -50,6 +50,35 @@ export function splitInstallments(
   return parts;
 }
 
+/**
+ * Split a fee into `count` installments quoted in WHOLE rupees — finance
+ * desks never tell a student "26,666.66". Any leftover paisa the total
+ * carries lands on the last installment, so the parts always add up exactly.
+ *
+ * Example: 8,000,000 paisa (80,000.00) over 3 -> [2,666,600, 2,666,700, 2,666,700].
+ */
+export function splitInstallmentsWhole(totalPaisa: number, count: number): number[] {
+  if (!Number.isInteger(count) || count < 1 || count > 3) {
+    throw new Error('installment count must be 1, 2 or 3');
+  }
+  if (!Number.isInteger(totalPaisa) || totalPaisa < 0) {
+    throw new Error('net amount must be a non-negative integer (paisa)');
+  }
+
+  const wholeRupees = Math.floor(totalPaisa / 100);
+  const leftoverPaisa = totalPaisa - wholeRupees * 100;
+  const base = Math.floor(wholeRupees / count);
+  const extraRupees = wholeRupees - base * count;
+
+  const parts = new Array<number>(count).fill(base * 100);
+  // Hand the spare rupees to the last parts, then let the last one absorb
+  // any paisa so nothing of the fee is lost.
+  for (let i = count - extraRupees; i < count; i++) parts[i] += 100;
+  parts[count - 1] += leftoverPaisa;
+
+  return parts;
+}
+
 /** Add `months` to a date, clamping the day to the end of the shorter month. */
 export function addMonths(date: Date, months: number): Date {
   const d = new Date(date.getTime());

@@ -1,4 +1,12 @@
-import { IsOptional, IsInt, IsEnum, IsUUID, IsString, Min } from 'class-validator';
+import {
+  IsOptional,
+  IsInt,
+  IsEnum,
+  IsUUID,
+  IsString,
+  IsDateString,
+  Min,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 import { FeeRecordStatus } from '../../../../generated/prisma/enums';
 
@@ -36,4 +44,13 @@ export class QueryFeeRecordsDto {
   @IsOptional()
   @IsString()
   search?: string;
+
+  /** Inclusive due-date window (YYYY-MM-DD) — both ends optional. */
+  @IsOptional()
+  @IsDateString()
+  dueFrom?: string;
+
+  @IsOptional()
+  @IsDateString()
+  dueTo?: string;
 }

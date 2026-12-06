@@ -21,40 +21,40 @@ export class DueDatesService {
       select: {
         id: true,
         name: true,
-        programDuration: true,
         currentSemesterId: true,
+        currentSemester: {
+          select: { id: true, number: true, isActive: true },
+        },
       },
     });
     if (!batch) throw new NotFoundException(`Batch ${batchId} not found`);
 
-    // Semesters are global entities; a batch spans semester numbers
-    // 1..programDuration*2 (two semesters per year). Mirror the academics
-    // `findForBatch` logic so the due-date list matches the rest of the app.
-    const semesters = await this.prisma.semester.findMany({
-      where: {
-        isActive: true,
-        number: { gte: 1, lte: batch.programDuration * 2 },
-      },
-      orderBy: { number: 'asc' },
-      select: {
-        id: true,
-        number: true,
-        isActive: true,
-        dueDateSetting: { select: { dueDate: true, updatedAt: true } },
-      },
+    // A batch lives in exactly one semester at a time — that's where its
+    // students are enrolled and where fee plans are assigned, so that's the
+    // only semester whose due date finance needs to set.
+    const semester = batch.currentSemester;
+    if (!semester || !batch.currentSemesterId) {
+      return { batch: { id: batch.id, name: batch.name }, data: [] };
+    }
+
+    const dueDateSetting = await this.prisma.semesterDueDate.findUnique({
+      where: { semesterId: semester.id },
+      select: { dueDate: true, updatedAt: true },
     });
 
     return {
       batch: { id: batch.id, name: batch.name },
-      data: semesters.map((s) => ({
-        semesterId: s.id,
-        number: s.number,
-        isActive: s.isActive,
-        isCurrent: batch.currentSemesterId === s.id,
-        status: batch.currentSemesterId === s.id ? 'CURRENT' : 'ACTIVE',
-        dueDate: s.dueDateSetting?.dueDate ?? null,
-        updatedAt: s.dueDateSetting?.updatedAt ?? null,
-      })),
+      data: [
+        {
+          semesterId: semester.id,
+          number: semester.number,
+          isActive: semester.isActive,
+          isCurrent: true,
+          status: 'CURRENT',
+          dueDate: dueDateSetting?.dueDate ?? null,
+          updatedAt: dueDateSetting?.updatedAt ?? null,
+        },
+      ],
     };
   }
 
@@ -69,68 +69,63 @@ export class DueDatesService {
 
     const dueDate = new Date(dto.dueDate);
 
-    return this.prisma.$transaction(async (tx) => {
-      const row = await tx.semesterDueDate.upsert({
-        where: { semesterId: dto.semesterId },
-        update: { dueDate, setById: actorId },
-        create: { semesterId: dto.semesterId, dueDate, setById: actorId },
-      });
+    // Records that follow this semester's due date: fully unpaid (PENDING)
+    // ones — so a later correction still applies — plus PARTIAL records that
+    // were assigned before any due date existed. PAID/OVERDUE/CANCELLED and
+    // already-dated PARTIAL records keep their snapshot untouched.
+    const recordFilter = {
+      batchFeePlan: { semesterId: dto.semesterId },
+      OR: [
+        { status: FeeRecordStatus.PENDING },
+        { status: FeeRecordStatus.PARTIAL, dueDate: null },
+      ],
+    };
 
-      // Records that follow this semester's due date: fully unpaid (PENDING)
-      // ones — so a later correction still applies — plus PARTIAL records that
-      // were assigned before any due date existed. PAID/OVERDUE/CANCELLED and
-      // already-dated PARTIAL records keep their snapshot untouched.
-      const targets = await tx.studentFeeRecord.findMany({
-        where: {
-          batchFeePlan: { semesterId: dto.semesterId },
-          OR: [
-            { status: FeeRecordStatus.PENDING },
-            { status: FeeRecordStatus.PARTIAL, dueDate: null },
-          ],
-        },
-        select: { id: true },
-      });
-      const targetIds = targets.map((t) => t.id);
-
-      const backfilled = targetIds.length
-        ? await tx.studentFeeRecord.updateMany({
-            where: { id: { in: targetIds } },
-            data: { dueDate },
-          })
-        : { count: 0 };
-
-      if (targetIds.length > 0) {
-        const pendings = await tx.feeInstallment.findMany({
-          where: {
-            studentFeeRecordId: { in: targetIds },
-            status: InstallmentStatus.PENDING,
-          },
-          select: { id: true, sequence: true },
+    return this.prisma.$transaction(
+      async (tx) => {
+        const row = await tx.semesterDueDate.upsert({
+          where: { semesterId: dto.semesterId },
+          update: { dueDate, setById: actorId },
+          create: { semesterId: dto.semesterId, dueDate, setById: actorId },
         });
-        for (const inst of pendings) {
-          await tx.feeInstallment.update({
-            where: { id: inst.id },
-            data: { dueDate: addMonths(dueDate, inst.sequence - 1) },
+
+        const backfilled = await tx.studentFeeRecord.updateMany({
+          where: recordFilter,
+          data: { dueDate },
+        });
+
+        // One statement per installment slot (plans allow at most 3) instead of
+        // one per row — a per-row loop blows the transaction timeout on a
+        // remote database and failed the save with a 500.
+        for (let sequence = 1; sequence <= 3; sequence += 1) {
+          await tx.feeInstallment.updateMany({
+            where: {
+              studentFeeRecord: recordFilter,
+              status: InstallmentStatus.PENDING,
+              sequence,
+            },
+            data: { dueDate: addMonths(dueDate, sequence - 1) },
           });
         }
-      }
 
-      await tx.auditLog.create({
-        data: auditEntry({
-          entity: 'SemesterDueDate',
-          entityId: row.id,
-          action: 'set',
-          actorId,
-          afterJson: {
-            semesterId: dto.semesterId,
-            semesterNumber: semester.number,
-            dueDate: dto.dueDate,
-            backfilledRecords: backfilled.count,
-          },
-        }),
-      });
+        await tx.auditLog.create({
+          data: auditEntry({
+            entity: 'SemesterDueDate',
+            entityId: row.id,
+            action: 'set',
+            actorId,
+            afterJson: {
+              semesterId: dto.semesterId,
+              semesterNumber: semester.number,
+              dueDate: dto.dueDate,
+              backfilledRecords: backfilled.count,
+            },
+          }),
+        });
 
-      return { ...row, backfilledRecords: backfilled.count };
-    });
+        return { ...row, backfilledRecords: backfilled.count };
+      },
+      { timeout: 30_000 },
+    );
   }
 }
