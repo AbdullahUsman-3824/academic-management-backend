@@ -54,6 +54,11 @@ export class RecordPaymentDto {
   @MaxLength(150)
   bankName?: string;
 
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  attachmentUrl?: string;
+
   @IsDateString()
   paidAt!: string;
 

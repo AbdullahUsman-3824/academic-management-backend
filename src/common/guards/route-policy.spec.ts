@@ -165,9 +165,9 @@ describe('Route security policy', () => {
     const feeStatus = handlers.find(
       (h) => h.id === 'StudentFeesController.feeStatus',
     );
-    expect(feeStatus?.permissions).toContain(PERMISSIONS.STUDENT_ME_READ);
+    expect(feeStatus?.permissions).toContain(PERMISSIONS.STUDENT_SELF_READ);
     expect(ROLE_PERMISSION_MAP[ROLES.STUDENT]).toContain(
-      PERMISSIONS.STUDENT_ME_READ,
+      PERMISSIONS.STUDENT_SELF_READ,
     );
   });
 });

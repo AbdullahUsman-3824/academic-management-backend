@@ -9,135 +9,357 @@ import {
   FeePlanStatus,
   FeeRecordStatus,
   InstallmentStatus,
+  VoucherStatus,
 } from '../../../generated/prisma/enums';
 import { QueryFeeRecordsDto } from './dto/query-fee-records.dto';
-import { AssignFeeDto } from './dto/assign-fee.dto';
+import { AssignSessionDto } from './dto/assign-session.dto';
 import { SplitInstallmentsDto } from './dto/split-installments.dto';
 import {
   amountToPaisa,
   paisaToAmount,
   splitInstallments,
   splitInstallmentsWhole,
-  addMonths,
 } from '../common/money.util';
 import { computeDiscount } from '../common/scholarship.util';
+import {
+  componentsForSemester,
+  componentsTotalPaisa,
+  resolveComponents,
+  snapshotComponents,
+  recurringPaisa,
+  oneTimePaisa,
+  type ComponentRow,
+} from '../common/structure.util';
 import { auditEntry } from '../common/audit.util';
+import { VouchersService } from '../vouchers/vouchers.service';
 
-interface PlanComponent {
+interface PlanStructure {
+  id: string;
+  batchId: string;
   name: string;
-  amount: number;
+  status: FeePlanStatus;
+  graceDays: number;
+  dailyFineAmount: { toString(): string };
+  fineCap: { toString(): string } | null;
+  installmentCount: number;
+  components: ComponentRow[];
 }
 
 @Injectable()
 export class FeeRecordsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly vouchers: VouchersService,
+  ) {}
 
   /**
-   * Assign a batch fee plan to students. For each student we snapshot the plan's
-   * terms onto an immutable StudentFeeRecord, auto-apply the student's active
-   * recurring scholarships, and split the net amount into installments.
+   * Everything an assignment needs: the session's academic records (each with
+   * its batch + semester), and the degree-wide structure of every batch that
+   * those records belong to.
    */
-  async assignBulk(dto: AssignFeeDto, actorId?: string) {
-    const plan = await this.prisma.batchFeePlan.findUnique({
-      where: { id: dto.feePlanId },
-      include: { semester: { select: { number: true } } },
+  private async loadSessionContext(academicSessionId: string) {
+    const session = await this.prisma.academicSession.findUnique({
+      where: { id: academicSessionId },
+      select: { id: true, name: true },
     });
-    if (!plan) throw new NotFoundException('Fee plan not found');
-    if (plan.status !== FeePlanStatus.ACTIVE) {
-      throw new BadRequestException(
-        'Only an ACTIVE fee plan can be assigned to students',
-      );
-    }
+    if (!session) throw new NotFoundException('Academic session not found');
 
-    // Payment due dates live per semester (set by the finance portal), not on
-    // the degree-wide plan. Fall back to a legacy plan-level due date; if
-    // neither exists the records are created without one and pick it up when
-    // finance sets the semester due date.
-    const semesterDue = await this.prisma.semesterDueDate.findUnique({
-      where: { semesterId: plan.semesterId },
-      select: { dueDate: true },
-    });
-    const baseDue = semesterDue
-      ? new Date(semesterDue.dueDate)
-      : plan.dueDate
-        ? new Date(plan.dueDate)
-        : null;
-
-    // Resolve the target academic records for this plan's batch + session + semester.
-    const scopeWhere: Prisma.StudentAcademicRecordWhereInput = {
-      academicSessionId: plan.academicSessionId,
-      semesterId: plan.semesterId,
-      section: { batchId: plan.batchId },
-      ...(dto.studentAcademicRecordIds?.length
-        ? { id: { in: dto.studentAcademicRecordIds } }
-        : {}),
-    };
-
-    if (!dto.assignAllInBatch && !dto.studentAcademicRecordIds?.length) {
-      throw new BadRequestException(
-        'Provide studentAcademicRecordIds or set assignAllInBatch',
-      );
-    }
-
-    const targets = await this.prisma.studentAcademicRecord.findMany({
-      where: scopeWhere,
-      select: { id: true, studentId: true },
-    });
-    if (targets.length === 0) {
-      throw new BadRequestException(
-        'No matching students found for this plan (batch/session/semester)',
-      );
-    }
-
-    const recordIds = targets.map((t) => t.id);
-    const studentIds = [...new Set(targets.map((t) => t.studentId))];
-
-    // Idempotency: skip students who already have a record for this plan.
-    const existing = await this.prisma.studentFeeRecord.findMany({
-      where: {
-        batchFeePlanId: plan.id,
-        studentAcademicRecordId: { in: recordIds },
-      },
-      select: { studentAcademicRecordId: true },
-    });
-    const alreadyAssigned = new Set(
-      existing.map((e) => e.studentAcademicRecordId),
-    );
-
-    // Active recurring scholarships for these students, with semester bounds.
-    const scholarships = await this.prisma.scholarship.findMany({
-      where: {
-        studentId: { in: studentIds },
-        status: 'ACTIVE',
-        recurring: true,
-      },
+    const records = await this.prisma.studentAcademicRecord.findMany({
+      where: { academicSessionId },
       select: {
         id: true,
         studentId: true,
-        title: true,
-        type: true,
-        value: true,
-        scope: true,
-        componentLabel: true,
-        effectiveFromSemester: { select: { number: true } },
-        effectiveUntilSemester: { select: { number: true } },
+        semesterId: true,
+        semester: { select: { number: true } },
+        section: { select: { batchId: true } },
+        student: { select: { batchId: true } },
       },
     });
 
-    const planSemesterNumber = plan.semester.number;
+    const batchIds = [
+      ...new Set(
+        records.map((r) => r.section?.batchId ?? r.student.batchId),
+      ),
+    ];
+
+    const structures: PlanStructure[] = batchIds.length
+      ? ((await this.prisma.batchFeePlan.findMany({
+          where: {
+            batchId: { in: batchIds },
+            status: FeePlanStatus.ACTIVE,
+          },
+          select: {
+            id: true,
+            batchId: true,
+            name: true,
+            status: true,
+            graceDays: true,
+            dailyFineAmount: true,
+            fineCap: true,
+            installmentCount: true,
+            components: { orderBy: { displayOrder: 'asc' } },
+          },
+        })) as unknown as PlanStructure[])
+      : [];
+
+    const batchNames = batchIds.length
+      ? await this.prisma.batch.findMany({
+          where: { id: { in: batchIds } },
+          select: { id: true, name: true },
+        })
+      : [];
+    const batchNameById = new Map(batchNames.map((b) => [b.id, b.name]));
+
+    return { session, records, structures, batchNameById };
+  }
+
+  /**
+   * Read-only view of what assigning this session would do, grouped per
+   * batch + semester: how many students, what each pays, and how many already
+   * have this semester's fee record.
+   */
+  async previewSession(academicSessionId: string) {
+    const { session, records, structures, batchNameById } =
+      await this.loadSessionContext(academicSessionId);
+
+    const structureByBatch = new Map(structures.map((s) => [s.batchId, s]));
+    const existing = records.length
+      ? await this.prisma.studentFeeRecord.findMany({
+          where: {
+            studentAcademicRecordId: { in: records.map((r) => r.id) },
+          },
+          select: {
+            id: true,
+            studentAcademicRecordId: true,
+            installmentCount: true,
+            netAmount: true,
+            fineAmount: true,
+            paidAmount: true,
+            installments: {
+              orderBy: { sequence: 'asc' },
+              select: {
+                id: true,
+                status: true,
+                amount: true,
+                fineAmount: true,
+                paidAmount: true,
+              },
+            },
+          },
+        })
+      : [];
+    const assignedIds = new Set(
+      existing.map((e) => e.studentAcademicRecordId),
+    );
+
+    // Same rule the issuance engine uses: only the current (earliest unpaid)
+    // installment needs a challan — never the whole schedule at once. Expired
+    // challans keep owning their installment; renewing them is a reissue.
+    const liveVouchers = existing.length
+      ? await this.prisma.feeVoucher.findMany({
+          where: {
+            studentFeeRecordId: { in: existing.map((e) => e.id) },
+            status: { in: [VoucherStatus.ISSUED, VoucherStatus.EXPIRED] },
+          },
+          select: { studentFeeRecordId: true, installmentId: true },
+        })
+      : [];
+    const liveKeysByRecord = new Map<string, Set<string>>();
+    for (const voucher of liveVouchers) {
+      const key = voucher.installmentId ?? `R:${voucher.studentFeeRecordId}`;
+      const keys = liveKeysByRecord.get(voucher.studentFeeRecordId) ?? new Set();
+      keys.add(key);
+      liveKeysByRecord.set(voucher.studentFeeRecordId, keys);
+    }
+
+    const recordNeedsChallan = (record: (typeof existing)[number]) => {
+      const keys = liveKeysByRecord.get(record.id) ?? new Set<string>();
+      const unpaid = record.installments.filter(
+        (i) =>
+          i.status !== InstallmentStatus.PAID &&
+          amountToPaisa(i.amount) +
+            amountToPaisa(i.fineAmount) -
+            amountToPaisa(i.paidAmount) >
+            0,
+      );
+      if (record.installmentCount > 1 && unpaid.length > 0) {
+        return !keys.has(unpaid[0].id);
+      }
+      const remaining =
+        amountToPaisa(record.netAmount) +
+        amountToPaisa(record.fineAmount) -
+        amountToPaisa(record.paidAmount);
+      return remaining > 0 && !keys.has(`R:${record.id}`);
+    };
+
+    const recordByAar = new Map(
+      existing.map((e) => [e.studentAcademicRecordId, e]),
+    );
+
+    type Row = {
+      batchId: string;
+      batchName: string;
+      semesterNumber: number | null;
+      students: number;
+      assigned: number;
+      studentsWithChallans: number;
+      studentsMissingChallans: number;
+      structureExists: boolean;
+      structureStatus: string | null;
+      recurring: string;
+      oneTime: string;
+      feePerStudent: string;
+    };
+    const rows = new Map<string, Row>();
+
+    for (const record of records) {
+      const batchId = record.section?.batchId ?? record.student.batchId;
+      const semesterNumber = record.semester?.number ?? null;
+      const key = `${batchId}:${semesterNumber ?? 0}`;
+      const structure = structureByBatch.get(batchId);
+      const row =
+        rows.get(key) ??
+        {
+          batchId,
+          batchName: batchNameById.get(batchId) ?? '—',
+          semesterNumber,
+          students: 0,
+          assigned: 0,
+          studentsWithChallans: 0,
+          studentsMissingChallans: 0,
+          structureExists: !!structure,
+          structureStatus: structure?.status ?? null,
+          recurring: '0.00',
+          oneTime: '0.00',
+          feePerStudent: '0.00',
+        };
+
+      row.students += 1;
+      if (structure && assignedIds.has(record.id)) {
+        row.assigned += 1;
+        const assignedRecord = recordByAar.get(record.id)!;
+        if (recordNeedsChallan(assignedRecord)) {
+          row.studentsMissingChallans += 1;
+        } else {
+          row.studentsWithChallans += 1;
+        }
+      }
+
+      if (structure) {
+        const components = resolveComponents(structure.components);
+        const recurringP = recurringPaisa(components);
+        const oneTimeP = oneTimePaisa(components);
+        const isFirst = (semesterNumber ?? 1) === 1;
+        row.recurring = paisaToAmount(recurringP);
+        row.oneTime = paisaToAmount(isFirst ? oneTimeP : 0);
+        row.feePerStudent = paisaToAmount(recurringP + (isFirst ? oneTimeP : 0));
+      }
+
+      rows.set(key, row);
+    }
+
+    const data = [...rows.values()].sort(
+      (a, b) =>
+        a.batchName.localeCompare(b.batchName) ||
+        (a.semesterNumber ?? 0) - (b.semesterNumber ?? 0),
+    );
+
+    return {
+      session,
+      rows: data,
+      totals: {
+        students: records.length,
+        assigned: data.reduce((sum, r) => sum + r.assigned, 0),
+        batches: new Set(records.map((r) => r.section?.batchId ?? r.student.batchId)).size,
+        studentsWithChallans: data.reduce(
+          (sum, r) => sum + r.studentsWithChallans,
+          0,
+        ),
+        studentsMissingChallans: data.reduce(
+          (sum, r) => sum + r.studentsMissingChallans,
+          0,
+        ),
+        // New assignments plus assigned records whose challans are incomplete.
+        studentsToIssue: data.reduce(
+          (sum, r) =>
+            sum +
+            (r.structureExists ? Math.max(0, r.students - r.assigned) : 0) +
+            r.studentsMissingChallans,
+          0,
+        ),
+      },
+    };
+  }
+
+  /**
+   * Assign this session's fee to every enrolled student across all batches.
+   * Each student's amount comes from their batch's active structure: recurring
+   * charges every semester, plus one-time charges on the first semester. Active
+   * recurring scholarships are applied, and the net amount is split into the
+   * requested installments. Optionally issues the challans right away.
+   */
+  async assignSession(dto: AssignSessionDto, actorId?: string) {
+    const { session, records, structures } = await this.loadSessionContext(
+      dto.academicSessionId,
+    );
+    if (records.length === 0) {
+      throw new BadRequestException(
+        'No students are enrolled in this session yet',
+      );
+    }
+
+    const structureByBatch = new Map(structures.map((s) => [s.batchId, s]));
+    if (![...structureByBatch.values()].some((s) => s.status === FeePlanStatus.ACTIVE)) {
+      throw new BadRequestException(
+        'None of these batches has an active fee structure yet — configure it under Fee Structure first',
+      );
+    }
+
+    const studentIds = [...new Set(records.map((r) => r.studentId))];
+    let voucherDueDate: Date | null = null;
+    if (dto.generateVouchers) {
+      voucherDueDate = dto.voucherDueDate ? new Date(dto.voucherDueDate) : null;
+      if (!voucherDueDate || Number.isNaN(voucherDueDate.getTime())) {
+        throw new BadRequestException(
+          'A due date is required to generate challans',
+        );
+      }
+    }
+
+    const [scholarships, existing] = await Promise.all([
+      this.prisma.scholarship.findMany({
+        where: {
+          studentId: { in: studentIds },
+          status: 'ACTIVE',
+          recurring: true,
+        },
+        select: {
+          id: true,
+          studentId: true,
+          title: true,
+          type: true,
+          value: true,
+          scope: true,
+          componentCode: true,
+          effectiveFromSemester: { select: { number: true } },
+          effectiveUntilSemester: { select: { number: true } },
+        },
+      }),
+      this.prisma.studentFeeRecord.findMany({
+        where: { studentAcademicRecordId: { in: records.map((r) => r.id) } },
+        select: { studentAcademicRecordId: true },
+      }),
+    ]);
+
+    const assignedIds = new Set(
+      existing.map((e) => e.studentAcademicRecordId),
+    );
     const scholarshipsByStudent = new Map<string, typeof scholarships>();
     for (const s of scholarships) {
-      const from = s.effectiveFromSemester?.number ?? -Infinity;
-      const until = s.effectiveUntilSemester?.number ?? Infinity;
-      if (planSemesterNumber < from || planSemesterNumber > until) continue;
       const list = scholarshipsByStudent.get(s.studentId) ?? [];
       list.push(s);
       scholarshipsByStudent.set(s.studentId, list);
     }
-
-    const components = (plan.components ?? null) as PlanComponent[] | null;
-    const installmentCount = dto.installmentCount ?? plan.installmentCount;
-    const totalPaisa = amountToPaisa(plan.totalAmount);
 
     const created: Array<{
       id: string;
@@ -146,30 +368,59 @@ export class FeeRecordsService {
       discountAmount: string;
       installments: number;
     }> = [];
-    const skipped: Array<{ studentAcademicRecordId: string; reason: string }> =
-      [];
+    const skipped: Array<{ studentAcademicRecordId: string; reason: string }> = [];
 
     await this.prisma.$transaction(
       async (tx) => {
-        for (const target of targets) {
-          if (alreadyAssigned.has(target.id)) {
+        for (const record of records) {
+          const batchId = record.section?.batchId ?? record.student.batchId;
+          const structure = structureByBatch.get(batchId);
+          if (!structure || structure.status !== FeePlanStatus.ACTIVE) {
             skipped.push({
-              studentAcademicRecordId: target.id,
+              studentAcademicRecordId: record.id,
+              reason: 'no_active_structure',
+            });
+            continue;
+          }
+          if (assignedIds.has(record.id)) {
+            skipped.push({
+              studentAcademicRecordId: record.id,
               reason: 'already_assigned',
             });
             continue;
           }
 
+          const semesterNumber = record.semester?.number ?? 1;
+          const allComponents = resolveComponents(structure.components);
+          const components = componentsForSemester(
+            allComponents,
+            semesterNumber,
+          );
+          const totalPaisa = componentsTotalPaisa(components);
+          if (totalPaisa <= 0) {
+            skipped.push({
+              studentAcademicRecordId: record.id,
+              reason: 'zero_fee',
+            });
+            continue;
+          }
+
           const studentScholarships = (
-            scholarshipsByStudent.get(target.studentId) ?? []
-          ).map((s) => ({
-            id: s.id,
-            title: s.title,
-            type: s.type,
-            value: s.value,
-            scope: s.scope,
-            componentLabel: s.componentLabel,
-          }));
+            scholarshipsByStudent.get(record.studentId) ?? []
+          )
+            .filter((s) => {
+              const fromSem = s.effectiveFromSemester?.number ?? -Infinity;
+              const untilSem = s.effectiveUntilSemester?.number ?? Infinity;
+              return semesterNumber >= fromSem && semesterNumber <= untilSem;
+            })
+            .map((s) => ({
+              id: s.id,
+              title: s.title,
+              type: s.type,
+              value: s.value,
+              scope: s.scope,
+              componentCode: s.componentCode,
+            }));
 
           const { discountPaisa, netPaisa, applied } = computeDiscount(
             totalPaisa,
@@ -177,32 +428,37 @@ export class FeeRecordsService {
             studentScholarships,
           );
 
+          const installmentCount = Math.min(
+            3,
+            Math.max(1, dto.installmentCount ?? structure.installmentCount),
+          );
           const parts = splitInstallments(netPaisa, installmentCount);
 
-          const record = await tx.studentFeeRecord.create({
+          const feeRecord = await tx.studentFeeRecord.create({
             data: {
-              studentId: target.studentId,
-              studentAcademicRecordId: target.id,
-              batchFeePlanId: plan.id,
+              studentId: record.studentId,
+              studentAcademicRecordId: record.id,
+              batchFeePlanId: structure.id,
               totalAmount: paisaToAmount(totalPaisa),
               discountAmount: paisaToAmount(discountPaisa),
               fineAmount: '0',
               paidAmount: '0',
               netAmount: paisaToAmount(netPaisa),
-              dueDate: baseDue,
-              graceDays: plan.graceDays,
-              dailyFineAmount: plan.dailyFineAmount,
-              fineCap: plan.fineCap,
+              graceDays: structure.graceDays,
+              dailyFineAmount: structure.dailyFineAmount.toString(),
+              fineCap: structure.fineCap ? structure.fineCap.toString() : null,
               installmentCount,
-              componentsSnapshot: (components ??
-                undefined) as unknown as Prisma.InputJsonValue,
-              scholarshipSnapshot: applied as unknown as Prisma.InputJsonValue,
+              componentsSnapshot: snapshotComponents(
+                components,
+              ) as unknown as Prisma.InputJsonValue,
+              scholarshipSnapshot: applied.length
+                ? (applied as unknown as Prisma.InputJsonValue)
+                : undefined,
               status: FeeRecordStatus.PENDING,
               installments: {
                 create: parts.map((p, i) => ({
                   sequence: i + 1,
                   amount: paisaToAmount(p),
-                  dueDate: baseDue ? addMonths(baseDue, i) : null,
                 })),
               },
             },
@@ -218,37 +474,67 @@ export class FeeRecordsService {
           await tx.auditLog.create({
             data: auditEntry({
               entity: 'StudentFeeRecord',
-              entityId: record.id,
-              action: 'assign',
+              entityId: feeRecord.id,
+              action: 'assign_session',
               actorId,
-              amount: record.netAmount.toString(),
+              amount: feeRecord.netAmount.toString(),
               afterJson: {
-                planId: plan.id,
-                discount: record.discountAmount.toString(),
-                installments: record.installments.length,
+                sessionId: session.id,
+                planId: structure.id,
+                semesterNumber,
+                discount: feeRecord.discountAmount.toString(),
+                installments: feeRecord.installments.length,
               },
             }),
           });
 
           created.push({
-            id: record.id,
-            studentId: record.studentId,
-            netAmount: record.netAmount.toString(),
-            discountAmount: record.discountAmount.toString(),
-            installments: record.installments.length,
+            id: feeRecord.id,
+            studentId: feeRecord.studentId,
+            netAmount: feeRecord.netAmount.toString(),
+            discountAmount: feeRecord.discountAmount.toString(),
+            installments: feeRecord.installments.length,
           });
         }
       },
       { timeout: 60_000 },
     );
 
+    let vouchersIssued = 0;
+    let voucherError: string | null = null;
+    if (dto.generateVouchers) {
+      try {
+        // Vouchers are generated for EVERY fee record of the session, not only
+        // the ones created just now: a retry fills missing vouchers and skips
+        // records that already have a live challan.
+        const sessionFeeRecords = await this.prisma.studentFeeRecord.findMany({
+          where: {
+            studentAcademicRecord: { academicSessionId: session.id },
+          },
+          select: { id: true },
+        });
+        const result = await this.vouchers.issueForRecords(
+          sessionFeeRecords.map((r) => r.id),
+          voucherDueDate!,
+          actorId,
+        );
+        vouchersIssued = result.issued;
+      } catch (e) {
+        voucherError =
+          e instanceof Error ? e.message : 'Could not generate challans';
+      }
+    }
+
     return {
-      planId: plan.id,
-      targeted: targets.length,
+      sessionId: session.id,
+      sessionName: session.name,
+      targeted: records.length,
       created: created.length,
       skipped: skipped.length,
       createdRecords: created,
       skippedRecords: skipped,
+      vouchersIssued,
+      voucherError,
     };
   }
 
@@ -257,76 +543,147 @@ export class FeeRecordsService {
     const limit = Math.min(100, Math.max(1, query.limit ?? 20));
     const skip = (page - 1) * limit;
 
+    const academicFilter: Prisma.StudentAcademicRecordWhereInput = {
+      ...(query.semesterId && { semesterId: query.semesterId }),
+      ...(query.academicSessionId && {
+        academicSessionId: query.academicSessionId,
+      }),
+      ...(query.sectionId && { sectionId: query.sectionId }),
+      ...(query.academicYearId && {
+        academicSession: { academicYearId: query.academicYearId },
+      }),
+    };
+
     const where: Prisma.StudentFeeRecordWhereInput = {
       ...(query.studentId && { studentId: query.studentId }),
       ...(query.status && { status: query.status }),
-      ...(query.semesterId && {
-        studentAcademicRecord: { semesterId: query.semesterId },
+      ...(Object.keys(academicFilter).length > 0 && {
+        studentAcademicRecord: academicFilter,
       }),
-      ...(query.batchId && { student: { batchId: query.batchId } }),
     };
 
-    // Inclusive due-date window. Records with no due date are outside any
-    // window, so they drop out as soon as one is set.
-    const dueFrom = query.dueFrom
-      ? new Date(`${query.dueFrom.slice(0, 10)}T00:00:00.000Z`)
-      : null;
-    const dueTo = query.dueTo
-      ? new Date(`${query.dueTo.slice(0, 10)}T23:59:59.999Z`)
-      : null;
-    if (dueFrom || dueTo) {
-      where.dueDate = {
-        ...(dueFrom ? { gte: dueFrom } : {}),
-        ...(dueTo ? { lte: dueTo } : {}),
-      };
-    }
-
     // Student search: name / registration number (matches the student
-    // management list semantics).
+    // management list semantics). Batch filtering lives on the same relation,
+    // so both conditions are combined instead of overwriting each other.
     const search = query.search?.trim();
-
-    if (search && search.length >= 2) {
-      const studentSearch: Prisma.StudentScalarRelationFilter = {
-        is: {
+    const studentWhere: Prisma.StudentWhereInput = {
+      ...(query.batchId && { batchId: query.batchId }),
+      ...(search &&
+        search.length >= 2 && {
           OR: [
             { firstName: { contains: search, mode: 'insensitive' } },
             { middleName: { contains: search, mode: 'insensitive' } },
             { lastName: { contains: search, mode: 'insensitive' } },
             { stdRegNumber: { contains: search, mode: 'insensitive' } },
           ],
-        },
-      };
+        }),
+    };
 
-      where.student = studentSearch;
+    if (Object.keys(studentWhere).length > 0) {
+      where.student = { is: studentWhere };
     }
 
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.studentFeeRecord.findMany({
-        where,
-        skip,
-        take: limit,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          student: {
-            select: {
-              id: true,
-              stdRegNumber: true,
-              firstName: true,
-              lastName: true,
+    const [data, total, sums, vouchersIssued, pendingPayments] =
+      await this.prisma.$transaction(
+        [
+          this.prisma.studentFeeRecord.findMany({
+            where,
+            skip,
+            take: limit,
+            orderBy: { createdAt: 'desc' },
+            include: {
+              student: {
+                select: {
+                  id: true,
+                  stdRegNumber: true,
+                  firstName: true,
+                  lastName: true,
+                  batch: { select: { id: true, name: true } },
+                },
+              },
+              batchFeePlan: {
+                select: { id: true, name: true },
+              },
+              studentAcademicRecord: {
+                select: {
+                  id: true,
+                  section: { select: { id: true, name: true } },
+                  semester: { select: { id: true, number: true } },
+                  academicSession: {
+                    select: {
+                      id: true,
+                      name: true,
+                      academicYear: { select: { id: true, name: true } },
+                    },
+                  },
+                },
+              },
+              vouchers: {
+                orderBy: { createdAt: 'desc' },
+                select: {
+                  id: true,
+                  voucherNo: true,
+                  installmentId: true,
+                  type: true,
+                  amountDue: true,
+                  fineAmount: true,
+                  totalAmount: true,
+                  dueDate: true,
+                  status: true,
+                },
+              },
+              installments: { orderBy: { sequence: 'asc' } },
             },
-          },
-          batchFeePlan: {
-            select: { id: true, name: true, semesterId: true },
-          },
-          installments: { orderBy: { sequence: 'asc' } },
-        },
-      }),
-      this.prisma.studentFeeRecord.count({ where }),
-    ], { timeout: 20_000 });
+          }),
+          this.prisma.studentFeeRecord.count({ where }),
+          this.prisma.studentFeeRecord.aggregate({
+            where,
+            _sum: {
+              netAmount: true,
+              fineAmount: true,
+              paidAmount: true,
+            },
+          }),
+          this.prisma.studentFeeRecord.count({
+            where: { ...where, vouchers: { some: {} } },
+          }),
+          this.prisma.studentFeeRecord.count({
+            where: {
+              AND: [
+                where,
+                {
+                  status: {
+                    in: [
+                      FeeRecordStatus.PENDING,
+                      FeeRecordStatus.PARTIAL,
+                      FeeRecordStatus.OVERDUE,
+                    ],
+                  },
+                },
+              ],
+            },
+          }),
+        ],
+        { timeout: 20_000 },
+      );
+
+    const zero = new Prisma.Decimal(0);
+    const payable = (sums._sum.netAmount ?? zero).plus(
+      sums._sum.fineAmount ?? zero,
+    );
+    const outstanding = payable.minus(sums._sum.paidAmount ?? zero);
 
     return {
       data,
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
+      summary: {
+        totalStudents: total,
+        vouchersIssued,
+        vouchersNotIssued: Math.max(0, total - vouchersIssued),
+        pendingPayments,
+        totalPayable: payable.toFixed(2),
+        outstanding: outstanding.toFixed(2),
+      },
     };
   }
 
@@ -345,12 +702,323 @@ export class FeeRecordsService {
         batchFeePlan: {
           select: { id: true, name: true, batchId: true },
         },
+        studentAcademicRecord: {
+          select: {
+            semester: { select: { number: true } },
+            academicSession: { select: { name: true } },
+          },
+        },
         installments: { orderBy: { sequence: 'asc' } },
         vouchers: { orderBy: { createdAt: 'desc' } },
       },
     });
     if (!record) throw new NotFoundException('Fee record not found');
     return record;
+  }
+
+  /**
+   * One student's whole fee picture for the finance desk: every fee record,
+   * voucher, installment and payment so far, plus a projection of the
+   * semesters that have not been assigned yet. The projection comes from the
+   * batch's active structure with the student's own recurring scholarships —
+   * future fees do not exist as records until Finance generates them.
+   */
+  async studentOverview(studentId: string) {
+    const student = await this.prisma.student.findUnique({
+      where: { id: studentId },
+      select: {
+        id: true,
+        stdRegNumber: true,
+        firstName: true,
+        middleName: true,
+        lastName: true,
+        batch: {
+          select: { id: true, name: true, programDuration: true },
+        },
+      },
+    });
+    if (!student) throw new NotFoundException('Student not found');
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const records = await this.prisma.studentFeeRecord.findMany({
+      where: { studentId },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        totalAmount: true,
+        discountAmount: true,
+        fineAmount: true,
+        paidAmount: true,
+        netAmount: true,
+        installmentCount: true,
+        status: true,
+        studentAcademicRecord: {
+          select: {
+            semester: { select: { number: true } },
+            academicSession: {
+              select: {
+                name: true,
+                academicYear: { select: { name: true } },
+              },
+            },
+          },
+        },
+        installments: {
+          orderBy: { sequence: 'asc' },
+          select: {
+            id: true,
+            sequence: true,
+            amount: true,
+            fineAmount: true,
+            paidAmount: true,
+            status: true,
+          },
+        },
+        vouchers: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            voucherNo: true,
+            status: true,
+            dueDate: true,
+            totalAmount: true,
+            installmentId: true,
+          },
+        },
+      },
+    });
+
+    const payments = await this.prisma.paymentRecord.findMany({
+      where: { studentFeeRecord: { studentId } },
+      orderBy: { paidAt: 'desc' },
+      select: {
+        id: true,
+        amount: true,
+        method: true,
+        status: true,
+        paidAt: true,
+        transactionRef: true,
+        installment: { select: { sequence: true } },
+        voucher: { select: { voucherNo: true } },
+      },
+    });
+
+    const voucherCounts = {
+      total: 0,
+      issued: 0,
+      paid: 0,
+      expired: 0,
+      cancelled: 0,
+      reissued: 0,
+    };
+    const installmentCounts = { total: 0, paid: 0, pending: 0 };
+    let billedPaisa = 0;
+    let paidPaisa = 0;
+    let outstandingPaisa = 0;
+    let finePaisa = 0;
+    let discountPaisa = 0;
+    const semesterNumbers: number[] = [];
+
+    const shapedRecords = records.map((r) => {
+      const semesterNumber = r.studentAcademicRecord?.semester?.number ?? null;
+      if (semesterNumber != null) semesterNumbers.push(semesterNumber);
+
+      const remaining =
+        amountToPaisa(r.netAmount) +
+        amountToPaisa(r.fineAmount) -
+        amountToPaisa(r.paidAmount);
+      billedPaisa += amountToPaisa(r.totalAmount);
+      discountPaisa += amountToPaisa(r.discountAmount);
+      finePaisa += amountToPaisa(r.fineAmount);
+      paidPaisa += amountToPaisa(r.paidAmount);
+      outstandingPaisa += Math.max(0, remaining);
+
+      const sequenceById = new Map(
+        r.installments.map((i) => [i.id, i.sequence] as [string, number]),
+      );
+
+      const vouchers = r.vouchers.map((v) => {
+        const effective =
+          v.status === VoucherStatus.ISSUED &&
+          v.dueDate.getTime() < today.getTime()
+            ? 'EXPIRED'
+            : v.status;
+        voucherCounts.total += 1;
+        if (effective === 'EXPIRED') voucherCounts.expired += 1;
+        else if (effective === 'ISSUED') voucherCounts.issued += 1;
+        else if (effective === 'PAID') voucherCounts.paid += 1;
+        else if (effective === 'CANCELLED') voucherCounts.cancelled += 1;
+        else if (effective === 'REISSUED') voucherCounts.reissued += 1;
+        return {
+          id: v.id,
+          voucherNo: v.voucherNo,
+          status: effective,
+          totalAmount: v.totalAmount.toString(),
+          dueDate: v.dueDate,
+          installmentSequence: v.installmentId
+            ? (sequenceById.get(v.installmentId) ?? null)
+            : null,
+        };
+      });
+
+      for (const i of r.installments) {
+        installmentCounts.total += 1;
+        if (i.status === InstallmentStatus.PAID) installmentCounts.paid += 1;
+        else installmentCounts.pending += 1;
+      }
+
+      return {
+        id: r.id,
+        semesterNumber,
+        sessionName: r.studentAcademicRecord?.academicSession?.name ?? null,
+        academicYear:
+          r.studentAcademicRecord?.academicSession?.academicYear?.name ?? null,
+        totalAmount: r.totalAmount.toString(),
+        discountAmount: r.discountAmount.toString(),
+        fineAmount: r.fineAmount.toString(),
+        paidAmount: r.paidAmount.toString(),
+        netAmount: r.netAmount.toString(),
+        outstanding: paisaToAmount(Math.max(0, remaining)),
+        status: r.status,
+        installmentCount: r.installmentCount,
+        installments: r.installments.map((i) => ({
+          id: i.id,
+          sequence: i.sequence,
+          amount: i.amount.toString(),
+          fineAmount: i.fineAmount.toString(),
+          paidAmount: i.paidAmount.toString(),
+          status: i.status,
+        })),
+        vouchers,
+      };
+    });
+
+    // Projection for the semesters that have no fee record yet.
+    const currentSemester = semesterNumbers.length
+      ? Math.max(...semesterNumbers)
+      : 0;
+    const maxSemester = student.batch ? student.batch.programDuration * 2 : 0;
+    const assignedSemesters = new Set(semesterNumbers);
+    const projected: Array<{
+      semesterNumber: number;
+      totalAmount: string;
+      discountAmount: string;
+      netAmount: string;
+    }> = [];
+    let projectionTotalPaisa = 0;
+    let projectionNote: string | null = null;
+
+    if (!student.batch) {
+      projectionNote = 'Student has no batch — cannot project future fees.';
+    } else if (maxSemester <= currentSemester) {
+      projectionNote = 'No future semesters remain in this programme.';
+    } else {
+      const structure = await this.prisma.batchFeePlan.findFirst({
+        where: {
+          batchId: student.batch.id,
+          status: FeePlanStatus.ACTIVE,
+        },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          components: { orderBy: { displayOrder: 'asc' } },
+        },
+      });
+
+      if (!structure) {
+        projectionNote =
+          'No active fee structure for this batch — future fees cannot be projected.';
+      } else {
+        const scholarships = await this.prisma.scholarship.findMany({
+          where: { studentId, status: 'ACTIVE', recurring: true },
+          select: {
+            id: true,
+            title: true,
+            type: true,
+            value: true,
+            scope: true,
+            componentCode: true,
+            effectiveFromSemester: { select: { number: true } },
+            effectiveUntilSemester: { select: { number: true } },
+          },
+        });
+
+        const allComponents = resolveComponents(structure.components);
+        for (let n = currentSemester + 1; n <= maxSemester; n++) {
+          if (assignedSemesters.has(n)) continue;
+          const components = componentsForSemester(allComponents, n);
+          const totalPaisa = componentsTotalPaisa(components);
+          const applicable = scholarships
+            .filter((s) => {
+              const from = s.effectiveFromSemester?.number ?? -Infinity;
+              const until = s.effectiveUntilSemester?.number ?? Infinity;
+              return n >= from && n <= until;
+            })
+            .map((s) => ({
+              id: s.id,
+              title: s.title,
+              type: s.type,
+              value: s.value,
+              scope: s.scope,
+              componentCode: s.componentCode,
+            }));
+          const { discountPaisa: d, netPaisa } = computeDiscount(
+            totalPaisa,
+            components,
+            applicable,
+          );
+          projected.push({
+            semesterNumber: n,
+            totalAmount: paisaToAmount(totalPaisa),
+            discountAmount: paisaToAmount(d),
+            netAmount: paisaToAmount(netPaisa),
+          });
+          projectionTotalPaisa += netPaisa;
+        }
+      }
+    }
+
+    return {
+      student: {
+        id: student.id,
+        stdRegNumber: student.stdRegNumber,
+        name: [student.firstName, student.lastName].filter(Boolean).join(' '),
+        batch: student.batch
+          ? {
+              id: student.batch.id,
+              name: student.batch.name,
+              programDuration: student.batch.programDuration,
+            }
+          : null,
+      },
+      summary: {
+        billed: paisaToAmount(billedPaisa),
+        paid: paisaToAmount(paidPaisa),
+        outstanding: paisaToAmount(outstandingPaisa),
+        discount: paisaToAmount(discountPaisa),
+        fine: paisaToAmount(finePaisa),
+        vouchers: voucherCounts,
+        installments: installmentCounts,
+      },
+      records: shapedRecords,
+      payments: payments.map((p) => ({
+        id: p.id,
+        amount: p.amount.toString(),
+        method: p.method,
+        status: p.status,
+        paidAt: p.paidAt,
+        transactionRef: p.transactionRef,
+        installmentSequence: p.installment?.sequence ?? null,
+        voucherNo: p.voucher?.voucherNo ?? null,
+      })),
+      future: {
+        available: projectionNote === null,
+        note: projectionNote,
+        semesters: projected,
+        total: paisaToAmount(projectionTotalPaisa),
+      },
+    };
   }
 
   async getInstallments(recordId: string) {
@@ -478,9 +1146,6 @@ export class FeeRecordsService {
         for (let index = 0; index < dto.count; index++) {
           const amountPaisa = parts[index];
           const amount = paisaToAmount(amountPaisa);
-          const dueDate = record.dueDate
-            ? addMonths(record.dueDate, index)
-            : null;
           const row = kept[index];
 
           if (row) {
@@ -489,7 +1154,6 @@ export class FeeRecordsService {
               where: { id: row.id },
               data: {
                 amount,
-                dueDate,
                 status:
                   rowPaidPaisa >= amountPaisa
                     ? InstallmentStatus.PAID
@@ -504,7 +1168,6 @@ export class FeeRecordsService {
                 studentFeeRecordId: record.id,
                 sequence: index + 1,
                 amount,
-                dueDate,
                 status: InstallmentStatus.PENDING,
               },
             });

@@ -127,6 +127,26 @@ export class AcademicSessionsService {
   }
 
   /**
+   * The one ACTIVE session — the context every operational workspace (fees,
+   * vouchers) runs against. Null when nothing is active, so the caller can
+   * show an explicit "activate a session first" state.
+   */
+  async findActive() {
+    return this.prisma.academicSession.findFirst({
+      where: { status: AcademicSessionStatus.ACTIVE },
+      orderBy: { startDate: 'desc' },
+      select: {
+        id: true,
+        name: true,
+        startDate: true,
+        endDate: true,
+        status: true,
+        academicYear: { select: { id: true, name: true } },
+      },
+    });
+  }
+
+  /**
    * Edit rules:
    * - upcoming / inactive → full edit (name + dates)
    * - active → only name can be changed; dates locked

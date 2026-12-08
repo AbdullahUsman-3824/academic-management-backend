@@ -266,10 +266,6 @@ export class UserService {
           where: { approvedById: id },
           data: { approvedById: null },
         });
-        await tx.semesterDueDate.updateMany({
-          where: { setById: id },
-          data: { setById: null },
-        });
         await tx.studentCourseResult.updateMany({
           where: { finalizedBy: id },
           data: { finalizedBy: null },

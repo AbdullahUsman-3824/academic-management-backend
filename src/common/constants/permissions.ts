@@ -154,10 +154,6 @@ export const PERMISSIONS = {
   BATCH_FEE_PLAN_UPDATE: 'batch_fee_plan:update',
   BATCH_FEE_PLAN_DELETE: 'batch_fee_plan:delete',
 
-  // Semester payment due dates (set per semester by the finance portal)
-  SEMESTER_DUE_DATE_READ: 'semester_due_date:read',
-  SEMESTER_DUE_DATE_UPDATE: 'semester_due_date:update',
-
   // Student Fee Records (per-student fixed assignment)
   FEE_RECORD_CREATE: 'fee_record:create',
   FEE_RECORD_READ: 'fee_record:read',

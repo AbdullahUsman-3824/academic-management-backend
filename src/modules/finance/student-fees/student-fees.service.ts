@@ -7,13 +7,27 @@ import { renderChallanHtml, type ChallanSnapshot } from '../vouchers/challan.htm
 /**
  * Student self-service for fees. Mounted under `/finance/me` and guarded by
  * `student:read_own`, so a student can ONLY ever see their own financial
- * records. The active-challan lookup enforces the validity window on the
- * server (business rule: an expired challan disappears and the student must
- * get a reissue from Finance).
+ * records. Every lookup derives the student from the authenticated user.
  */
 @Injectable()
 export class StudentFeesService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private startOfToday(): Date {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+
+  private effectiveStatus(
+    v: { status: VoucherStatus; dueDate: Date },
+    today: Date,
+  ): VoucherStatus {
+    return v.status === VoucherStatus.ISSUED &&
+      v.dueDate.getTime() < today.getTime()
+      ? VoucherStatus.EXPIRED
+      : v.status;
+  }
 
   /** Resolve the current user's student row id (throws 404 if none). */
   private async studentId(userId: string): Promise<string> {
@@ -38,9 +52,9 @@ export class StudentFeesService {
       orderBy: { createdAt: 'desc' },
       include: {
         installments: { orderBy: { sequence: 'asc' } },
-        batchFeePlan: {
+        batchFeePlan: { select: { name: true } },
+        studentAcademicRecord: {
           select: {
-            name: true,
             semester: { select: { number: true } },
             academicSession: { select: { name: true } },
           },
@@ -64,15 +78,14 @@ export class StudentFeesService {
       return {
         id: r.id,
         planName: r.batchFeePlan?.name ?? null,
-        semesterNumber: r.batchFeePlan?.semester?.number ?? null,
-        sessionName: r.batchFeePlan?.academicSession?.name ?? null,
+        semesterNumber: r.studentAcademicRecord?.semester?.number ?? null,
+        sessionName: r.studentAcademicRecord?.academicSession?.name ?? null,
         totalAmount: r.totalAmount.toString(),
         discountAmount: r.discountAmount.toString(),
         fineAmount: r.fineAmount.toString(),
         paidAmount: r.paidAmount.toString(),
         netAmount: r.netAmount.toString(),
         outstanding: paisaToAmount(Math.max(0, duePaisa)),
-        dueDate: r.dueDate,
         status: r.status,
         components: Array.isArray(r.componentsSnapshot)
           ? r.componentsSnapshot
@@ -83,7 +96,6 @@ export class StudentFeesService {
           amount: i.amount.toString(),
           fineAmount: i.fineAmount.toString(),
           paidAmount: i.paidAmount.toString(),
-          dueDate: i.dueDate,
           status: i.status,
         })),
       };
@@ -101,30 +113,28 @@ export class StudentFeesService {
 
   /**
    * GET /finance/me/active-voucher
-   * The single ISSUED challan whose validity window contains "now". Returns
-   * null when there is none (nothing due, or the challan expired and must be
-   * reissued by Finance).
+   * The student's latest challan. Expired challans are still returned (marked
+   * EXPIRED) so the student knows one exists and can open it for history.
    */
   async getActiveVoucher(userId: string) {
     const studentId = await this.studentId(userId);
     const now = new Date();
+    const today = this.startOfToday();
 
     const voucher = await this.prisma.feeVoucher.findFirst({
       where: {
-        status: VoucherStatus.ISSUED,
+        status: { in: [VoucherStatus.ISSUED, VoucherStatus.EXPIRED] },
         // A class whose challans the finance desk stopped stays invisible
         // until it is reopened.
         blocked: false,
         studentFeeRecord: { studentId },
-        validFrom: { lte: now },
-        validUntil: { gte: now },
       },
-      orderBy: { validUntil: 'desc' },
+      orderBy: { createdAt: 'desc' },
       include: {
         installment: { select: { sequence: true } },
         studentFeeRecord: {
           select: {
-            batchFeePlan: {
+            studentAcademicRecord: {
               select: {
                 semester: { select: { number: true } },
                 academicSession: { select: { name: true } },
@@ -137,19 +147,140 @@ export class StudentFeesService {
 
     if (!voucher) return null;
 
+    const status = this.effectiveStatus(voucher, today);
+    const expired = status === VoucherStatus.EXPIRED;
+    const daysLeft = Math.max(
+      0,
+      Math.ceil((voucher.dueDate.getTime() - now.getTime()) / 86_400_000),
+    );
+
     return {
       id: voucher.id,
       voucherNo: voucher.voucherNo,
       amountDue: voucher.amountDue.toString(),
       fineAmount: voucher.fineAmount.toString(),
       totalAmount: voucher.totalAmount.toString(),
-      validFrom: voucher.validFrom,
-      validUntil: voucher.validUntil,
+      dueDate: voucher.dueDate,
+      state: expired ? 'EXPIRED' : 'ACTIVE',
+      daysLeft,
+      message: expired
+        ? 'This challan has expired. Please contact the Finance office to get a new challan with the late fine.'
+        : null,
       installmentSequence: voucher.installment?.sequence ?? null,
       semesterNumber:
-        voucher.studentFeeRecord.batchFeePlan?.semester?.number ?? null,
+        voucher.studentFeeRecord.studentAcademicRecord?.semester?.number ??
+        null,
       sessionName:
-        voucher.studentFeeRecord.batchFeePlan?.academicSession?.name ?? null,
+        voucher.studentFeeRecord.studentAcademicRecord?.academicSession
+          ?.name ?? null,
+      snapshot: voucher.snapshotJson as unknown as ChallanSnapshot,
+    };
+  }
+
+  /**
+   * GET /finance/me/vouchers
+   * Every challan this student ever received, including expired, paid,
+   * reissued and cancelled ones, so the portal can show full history.
+   */
+  async listMyVouchers(userId: string) {
+    const studentId = await this.studentId(userId);
+    const today = this.startOfToday();
+
+    const vouchers = await this.prisma.feeVoucher.findMany({
+      where: { studentFeeRecord: { studentId } },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        installment: { select: { sequence: true } },
+        studentFeeRecord: {
+          select: {
+            studentAcademicRecord: {
+              select: {
+                semester: { select: { number: true } },
+                academicSession: { select: { name: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    return vouchers.map((v) => {
+      const status = this.effectiveStatus(v, today);
+      return {
+        id: v.id,
+        voucherNo: v.voucherNo,
+        type: v.type,
+        amountDue: v.amountDue.toString(),
+        fineAmount: v.fineAmount.toString(),
+        totalAmount: v.totalAmount.toString(),
+        dueDate: v.dueDate,
+        status,
+        payable: status === VoucherStatus.ISSUED && !v.blocked,
+        generatedAt: v.createdAt,
+        installmentSequence: v.installment?.sequence ?? null,
+        semesterNumber:
+          v.studentFeeRecord.studentAcademicRecord?.semester?.number ?? null,
+        sessionName:
+          v.studentFeeRecord.studentAcademicRecord?.academicSession?.name ??
+          null,
+        reissuedFromId: v.reissuedFromId,
+      };
+    });
+  }
+
+  /**
+   * GET /finance/me/vouchers/:id
+   * One of the student's own challans with its printable snapshot and its
+   * reissue chain. Another student's id resolves to 404 (no existence leak).
+   */
+  async getMyVoucher(userId: string, voucherId: string) {
+    const studentId = await this.studentId(userId);
+    const today = this.startOfToday();
+
+    const voucher = await this.prisma.feeVoucher.findFirst({
+      where: { id: voucherId, studentFeeRecord: { studentId } },
+      include: {
+        installment: { select: { sequence: true } },
+        reissuedFrom: { select: { id: true, voucherNo: true } },
+        reissuedTo: {
+          select: { id: true, voucherNo: true, status: true },
+          orderBy: { createdAt: 'asc' },
+        },
+        studentFeeRecord: {
+          select: {
+            studentAcademicRecord: {
+              select: {
+                semester: { select: { number: true } },
+                academicSession: { select: { name: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!voucher) throw new NotFoundException('Voucher not found');
+
+    const status = this.effectiveStatus(voucher, today);
+    return {
+      id: voucher.id,
+      voucherNo: voucher.voucherNo,
+      type: voucher.type,
+      amountDue: voucher.amountDue.toString(),
+      fineAmount: voucher.fineAmount.toString(),
+      totalAmount: voucher.totalAmount.toString(),
+      dueDate: voucher.dueDate,
+      status,
+      payable: status === VoucherStatus.ISSUED && !voucher.blocked,
+      generatedAt: voucher.createdAt,
+      installmentSequence: voucher.installment?.sequence ?? null,
+      semesterNumber:
+        voucher.studentFeeRecord.studentAcademicRecord?.semester?.number ??
+        null,
+      sessionName:
+        voucher.studentFeeRecord.studentAcademicRecord?.academicSession?.name ??
+        null,
+      reissuedFrom: voucher.reissuedFrom,
+      reissuedTo: voucher.reissuedTo,
       snapshot: voucher.snapshotJson as unknown as ChallanSnapshot,
     };
   }
@@ -191,8 +322,10 @@ export class StudentFeesService {
 
   /**
    * GET /finance/me/vouchers/:id/print
-   * Prints the student's own challan. Ownership is enforced; printing is only
-   * allowed inside the validity window (an expired challan must be reissued).
+   * Prints the student's own challan. Downloading is history access, not
+   * payment, so it does not depend on the voucher still being ISSUED:
+   * expired, paid and reissued challans stay printable. Only a challan the
+   * finance desk has temporarily stopped is withheld.
    */
   async printMyVoucher(
     userId: string,
@@ -203,10 +336,7 @@ export class StudentFeesService {
       where: { id: voucherId },
       select: {
         id: true,
-        status: true,
         blocked: true,
-        validFrom: true,
-        validUntil: true,
         snapshotJson: true,
         studentFeeRecord: { select: { studentId: true } },
       },
@@ -215,25 +345,10 @@ export class StudentFeesService {
     if (!voucher || voucher.studentFeeRecord.studentId !== studentId) {
       return { error: 'Voucher not found', status: 404 };
     }
-    if (voucher.status === VoucherStatus.PAID) {
-      return { error: 'This challan is already paid', status: 409 };
-    }
-    const now = new Date();
     if (voucher.blocked) {
       return {
         error:
           'This challan is temporarily stopped by the Finance department. Please check again later.',
-        status: 403,
-      };
-    }
-    if (
-      voucher.status !== VoucherStatus.ISSUED ||
-      now < voucher.validFrom ||
-      now > voucher.validUntil
-    ) {
-      return {
-        error:
-          'This challan is not currently valid. Please collect a new challan from the Finance department.',
         status: 403,
       };
     }

@@ -25,8 +25,8 @@ import { ApplyFineDto } from './dto/apply-fine.dto';
 import { QueryVouchersDto } from './dto/query-vouchers.dto';
 import {
   ClassBlockDto,
+  ClassIssueDto,
   ClassScopeDto,
-  ClassVisibilityDto,
 } from './dto/class-vouchers.dto';
 
 @Controller('finance/vouchers')
@@ -67,29 +67,13 @@ export class VouchersController {
   @Post('classes/issue')
   @HttpCode(HttpStatus.OK)
   async issueClass(
-    @Body() dto: ClassScopeDto,
+    @Body() dto: ClassIssueDto,
     @CurrentUser() user: SafeUser,
   ) {
     const data = await this.service.issueClass(dto, user.id);
     return {
       success: true,
       message: `${data.issued} challan(s) issued for ${data.students} student(s)`,
-      data,
-    };
-  }
-
-  // Show the class's challans to students between two dates (finance)
-  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_UPDATE)
-  @Post('classes/visibility')
-  @HttpCode(HttpStatus.OK)
-  async classVisibility(
-    @Body() dto: ClassVisibilityDto,
-    @CurrentUser() user: SafeUser,
-  ) {
-    const data = await this.service.setClassVisibility(dto, user.id);
-    return {
-      success: true,
-      message: `Challans visible to students for ${data.updated} fee record(s)`,
       data,
     };
   }
@@ -145,6 +129,14 @@ export class VouchersController {
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.service.findOne(id);
+    return { success: true, data };
+  }
+
+  // Reissue cost preview — outstanding, accrued fine and new total (finance)
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
+  @Get(':id/reissue-preview')
+  async reissuePreview(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.service.reissuePreview(id);
     return { success: true, data };
   }
 

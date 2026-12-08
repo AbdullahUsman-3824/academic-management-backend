@@ -61,6 +61,9 @@ function buildPrisma(opts: {
   };
 
   const prisma = {
+    user: {
+      findUnique: jest.fn(() => ({ username: 'finance' })),
+    },
     $transaction: jest.fn(
       (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
     ),

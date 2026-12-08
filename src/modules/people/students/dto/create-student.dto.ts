@@ -10,8 +10,10 @@ import {
   Max,
   Min,
   IsInt,
+  IsNumber,
 } from 'class-validator';
 import { Gender } from '../enums/student-status.enum';
+import { ScholarshipType } from '../../../../generated/prisma/enums';
 
 export class CreateStudentDto {
   @IsUUID()
@@ -99,4 +101,26 @@ export class CreateStudentDto {
   @IsOptional()
   @IsDateString()
   admissionDate?: string;
+
+  // ── Optional concession granted at registration ──────────────────────────
+  // Recurring by default: it is auto-applied to every fee assignment for this
+  // student. The admin can revoke it later from Scholarships.
+  @IsOptional()
+  @IsEnum(ScholarshipType)
+  scholarshipType?: ScholarshipType;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  scholarshipValue?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  scholarshipTitle?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  scholarshipReason?: string;
 }

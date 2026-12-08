@@ -1,16 +1,19 @@
 // Finance & Fee Management Models
 //
-// Design principles (per approved plan):
-// - Fee is FIXED per batch for a given session + semester (BatchFeePlan).
+// Design principles:
+// - ONE versioned fee plan per batch for the whole degree. A plan is a flat
+//   list of components, each RECURRING (every semester) or ONE_TIME (first
+//   semester only). Only one plan per batch may be ACTIVE.
 // - Assigning a plan to a student snapshots the terms onto StudentFeeRecord so
 //   later edits to the plan NEVER mutate already-issued financial records.
+//   A student has exactly one fee record per academic record.
 // - Scholarships/discounts are RECURRING by default: once granted they are
 //   auto-applied to every new assignment for that student.
 // - An installment plan splits the net amount into 1/2/3 parts that sum exactly
 //   to the net amount (the last installment absorbs any rounding remainder).
 // - A FeeVoucher (challan) carries its own immutable snapshot + a validity
-//   window; after expiry it disappears from the student portal and Finance
-//   applies the late fine and reissues a fresh challan.
+//   window; only ONE live (ISSUED) challan may exist per record/installment.
+//   After expiry Finance applies the late fine and reissues a fresh challan.
 // - All money is Decimal PKR. Every money mutation is written to AuditLog.
 
 // =====================================================
@@ -21,6 +24,11 @@ enum FeePlanStatus {
   DRAFT
   ACTIVE
   ARCHIVED
+}
+
+enum FeeComponentType {
+  RECURRING
+  ONE_TIME
 }
 
 enum FeeRecordStatus {
@@ -50,6 +58,7 @@ enum ScholarshipScope {
 }
 
 enum ScholarshipStatus {
+  PENDING
   ACTIVE
   REJECTED
   REVOKED
@@ -61,6 +70,11 @@ enum VoucherStatus {
   EXPIRED
   CANCELLED
   REISSUED
+}
+
+enum VoucherType {
+  FULL
+  INSTALLMENT
 }
 
 enum PaymentMethod {
@@ -79,273 +93,338 @@ enum PaymentStatus {
 }
 
 // =====================================================
-// Batch-level fixed fee plan (the reusable template)
+// BATCH FEE PLAN
+// Reusable degree-wide fee structure (one active plan per batch)
 // =====================================================
 
-// One fixed fee for a batch for one academic session + semester.
 model BatchFeePlan {
-  id                String        @id @default(uuid()) @db.Uuid
-  batchId           String        @map("batch_id") @db.Uuid
-  academicSessionId String        @map("academic_session_id") @db.Uuid
-  semesterId        String        @map("semester_id") @db.Uuid
-  name              String?
-  totalAmount       Decimal       @map("total_amount") @db.Decimal(12, 2)
-  currency          String        @default("PKR") @db.VarChar(3)
-  installmentCount  Int           @default(1) @map("installment_count")
-  // Plans are degree-wide templates: the payment due date is NOT part of the
-  // plan. Finance sets a due date per semester (SemesterDueDate); assignments
-  // snapshot it onto each StudentFeeRecord. Nullable for legacy rows.
-  dueDate           DateTime?     @map("due_date") @db.Date
-  graceDays         Int           @default(0) @map("grace_days")
-  dailyFineAmount   Decimal       @default(0) @map("daily_fine_amount") @db.Decimal(12, 2)
-  fineCap           Decimal?      @map("fine_cap") @db.Decimal(12, 2)
-  // Fixed component breakdown for the batch, e.g. [{ "name": "Tuition", "amount": 45000 }]
-  components        Json?
-  status            FeePlanStatus @default(DRAFT)
-  createdAt         DateTime      @default(now()) @map("created_at")
-  updatedAt         DateTime?     @updatedAt @map("updated_at")
+  id      String @id @default(uuid()) @db.Uuid
+  batchId String @map("batch_id") @db.Uuid
 
-  batch           Batch              @relation(fields: [batchId], references: [id])
-  academicSession AcademicSession    @relation(fields: [academicSessionId], references: [id])
-  semester        Semester           @relation("BatchFeePlanSemester", fields: [semesterId], references: [id])
-  feeRecords      StudentFeeRecord[]
+  name    String
+  version Int    @default(1)
 
-  @@unique([batchId, academicSessionId, semesterId])
-  @@index([academicSessionId])
-  @@index([semesterId])
+  currency String @default("PKR") @db.VarChar(3)
+
+  installmentCount Int @default(1) @map("installment_count")
+
+  graceDays       Int      @default(0) @map("grace_days")
+  dailyFineAmount Decimal  @default(0) @map("daily_fine_amount") @db.Decimal(12, 2)
+  fineCap         Decimal? @map("fine_cap") @db.Decimal(12, 2)
+
+  status FeePlanStatus @default(DRAFT)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  batch      Batch              @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  components FeePlanComponent[]
+  feeRecords StudentFeeRecord[]
+
+  @@unique([batchId, version])
+  @@index([batchId, status])
   @@map("batch_fee_plans")
 }
 
 // =====================================================
-// Per-student fixed fee record (immutable snapshot)
+// FEE PLAN COMPONENTS
+// Each component is either RECURRING or ONE_TIME. No nesting.
 // =====================================================
 
-// A student's financial record for one semester. The term fields are copied
-// from the BatchFeePlan at assignment time and are immutable after finalize.
+model FeePlanComponent {
+  id             String @id @default(uuid()) @db.Uuid
+  batchFeePlanId String @map("batch_fee_plan_id") @db.Uuid
+
+  code String           @db.VarChar(50)
+  name String
+  type FeeComponentType
+
+  amount Decimal @db.Decimal(12, 2)
+
+  displayOrder Int @default(0) @map("display_order")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  batchFeePlan BatchFeePlan @relation(fields: [batchFeePlanId], references: [id], onDelete: Restrict)
+
+  @@unique([batchFeePlanId, code])
+  @@index([batchFeePlanId, type])
+  @@map("fee_plan_components")
+}
+
+// =====================================================
+// STUDENT FEE RECORD
+// Immutable snapshot of the assigned fee structure
+// =====================================================
+
 model StudentFeeRecord {
-  id                      String          @id @default(uuid()) @db.Uuid
-  studentId               String          @map("student_id") @db.Uuid
-  studentAcademicRecordId String          @map("student_academic_record_id") @db.Uuid
-  batchFeePlanId          String          @map("batch_fee_plan_id") @db.Uuid
-  // --- Snapshot of the plan's terms at assignment time ---
-  totalAmount             Decimal         @map("total_amount") @db.Decimal(12, 2)
-  discountAmount          Decimal         @default(0) @map("discount_amount") @db.Decimal(12, 2)
-  fineAmount              Decimal         @default(0) @map("fine_amount") @db.Decimal(12, 2)
-  paidAmount              Decimal         @default(0) @map("paid_amount") @db.Decimal(12, 2)
-  netAmount               Decimal         @map("net_amount") @db.Decimal(12, 2)
-  // Snapshotted from the semester's due date (SemesterDueDate) at assignment.
-  dueDate                 DateTime?       @map("due_date") @db.Date
-  graceDays               Int             @default(0) @map("grace_days")
-  dailyFineAmount         Decimal         @default(0) @map("daily_fine_amount") @db.Decimal(12, 2)
-  fineCap                 Decimal?        @map("fine_cap") @db.Decimal(12, 2)
-  installmentCount        Int             @default(1) @map("installment_count")
-  componentsSnapshot      Json?           @map("components_snapshot")
-  scholarshipSnapshot     Json?           @map("scholarship_snapshot")
-  status                  FeeRecordStatus @default(PENDING)
-  finalizedAt             DateTime?       @map("finalized_at")
-  createdAt               DateTime        @default(now()) @map("created_at")
-  updatedAt               DateTime?       @updatedAt @map("updated_at")
+  id String @id @default(uuid()) @db.Uuid
 
-  student               Student               @relation("StudentFeeRecords", fields: [studentId], references: [id])
-  studentAcademicRecord StudentAcademicRecord @relation("StudentFeeRecordAcademicRecord", fields: [studentAcademicRecordId], references: [id])
-  batchFeePlan          BatchFeePlan          @relation(fields: [batchFeePlanId], references: [id])
-  installments          FeeInstallment[]
-  vouchers              FeeVoucher[]
-  payments              PaymentRecord[]
+  studentId               String @map("student_id") @db.Uuid
+  studentAcademicRecordId String @unique @map("student_academic_record_id") @db.Uuid
+  batchFeePlanId          String @map("batch_fee_plan_id") @db.Uuid
 
-  // One fee record per student per plan.
-  @@unique([studentAcademicRecordId, batchFeePlanId])
-  @@index([studentId])
+  // Financial snapshot
+  totalAmount    Decimal @map("total_amount") @db.Decimal(12, 2)
+  discountAmount Decimal @default(0) @map("discount_amount") @db.Decimal(12, 2)
+  fineAmount     Decimal @default(0) @map("fine_amount") @db.Decimal(12, 2)
+  paidAmount     Decimal @default(0) @map("paid_amount") @db.Decimal(12, 2)
+  netAmount      Decimal @map("net_amount") @db.Decimal(12, 2)
+
+  graceDays       Int      @default(0) @map("grace_days")
+  dailyFineAmount Decimal  @default(0) @map("daily_fine_amount") @db.Decimal(12, 2)
+  fineCap         Decimal? @map("fine_cap") @db.Decimal(12, 2)
+
+  installmentCount Int @default(1) @map("installment_count")
+
+  // Immutable financial breakdown and applied scholarship details
+  componentsSnapshot  Json  @map("components_snapshot")
+  scholarshipSnapshot Json? @map("scholarship_snapshot")
+
+  status FeeRecordStatus @default(PENDING)
+
+  finalizedAt DateTime? @map("finalized_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  student               Student               @relation("StudentFeeRecords", fields: [studentId], references: [id], onDelete: Restrict)
+  studentAcademicRecord StudentAcademicRecord @relation("StudentFeeRecordAcademicRecord", fields: [studentAcademicRecordId], references: [id], onDelete: Restrict)
+  batchFeePlan          BatchFeePlan          @relation(fields: [batchFeePlanId], references: [id], onDelete: Restrict)
+
+  installments FeeInstallment[]
+  vouchers     FeeVoucher[]
+  payments     PaymentRecord[]
+
+  @@index([studentId, status])
   @@index([batchFeePlanId])
-  @@index([status])
   @@map("student_fee_records")
 }
 
 // =====================================================
-// Installment split (1/2/3 parts summing to netAmount)
+// FEE INSTALLMENTS
 // =====================================================
 
 model FeeInstallment {
-  id                 String            @id @default(uuid()) @db.Uuid
-  studentFeeRecordId String            @map("student_fee_record_id") @db.Uuid
-  sequence           Int               @map("sequence")
-  amount             Decimal           @db.Decimal(12, 2)
-  dueDate            DateTime?         @map("due_date") @db.Date
-  fineAmount         Decimal           @default(0) @map("fine_amount") @db.Decimal(12, 2)
-  paidAmount         Decimal           @default(0) @map("paid_amount") @db.Decimal(12, 2)
-  status             InstallmentStatus @default(PENDING)
-  createdAt          DateTime          @default(now()) @map("created_at")
-  updatedAt          DateTime?         @updatedAt @map("updated_at")
+  id                 String @id @default(uuid()) @db.Uuid
+  studentFeeRecordId String @map("student_fee_record_id") @db.Uuid
 
-  studentFeeRecord StudentFeeRecord @relation(fields: [studentFeeRecordId], references: [id], onDelete: Cascade)
-  vouchers         FeeVoucher[]
-  payments         PaymentRecord[]
+  sequence Int
+  amount   Decimal @db.Decimal(12, 2)
+
+  fineAmount Decimal @default(0) @map("fine_amount") @db.Decimal(12, 2)
+  paidAmount Decimal @default(0) @map("paid_amount") @db.Decimal(12, 2)
+
+  status InstallmentStatus @default(PENDING)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  studentFeeRecord StudentFeeRecord @relation(fields: [studentFeeRecordId], references: [id], onDelete: Restrict)
+
+  vouchers FeeVoucher[]
+  payments PaymentRecord[]
 
   @@unique([studentFeeRecordId, sequence])
-  @@index([studentFeeRecordId])
+  @@index([studentFeeRecordId, status])
   @@map("fee_installments")
 }
 
 // =====================================================
-// Recurring scholarship / discount (per student)
+// SCHOLARSHIPS & DISCOUNTS
 // =====================================================
 
-// Granted once to a student; when recurring it is auto-applied to every new
-// StudentFeeRecord created for that student while it is active.
 model Scholarship {
-  id                       String            @id @default(uuid()) @db.Uuid
-  studentId                String            @map("student_id") @db.Uuid
-  title                    String
-  type                     ScholarshipType
-  value                    Decimal           @db.Decimal(12, 2)
-  scope                    ScholarshipScope  @default(ALL_COMPONENTS)
-  componentLabel           String?           @map("component_label")
-  recurring                Boolean           @default(true)
-  effectiveFromSemesterId  String?           @map("effective_from_semester_id") @db.Uuid
-  effectiveUntilSemesterId String?           @map("effective_until_semester_id") @db.Uuid
-  status                   ScholarshipStatus @default(ACTIVE)
-  reason                   String?           @db.VarChar(500)
-  approvedById             String?           @map("approved_by_id") @db.Uuid
-  createdAt                DateTime          @default(now()) @map("created_at")
-  updatedAt                DateTime?         @updatedAt @map("updated_at")
+  id        String @id @default(uuid()) @db.Uuid
+  studentId String @map("student_id") @db.Uuid
 
-  student                Student   @relation("StudentScholarships", fields: [studentId], references: [id])
-  effectiveFromSemester  Semester? @relation("ScholarshipFromSemester", fields: [effectiveFromSemesterId], references: [id])
-  effectiveUntilSemester Semester? @relation("ScholarshipUntilSemester", fields: [effectiveUntilSemesterId], references: [id])
-  approvedBy             User?     @relation("ScholarshipApprovedBy", fields: [approvedById], references: [id])
+  title String
+  type  ScholarshipType
+  value Decimal         @db.Decimal(12, 2)
 
-  @@index([studentId])
+  scope ScholarshipScope @default(ALL_COMPONENTS)
+
+  // Used when scope = COMPONENT — matches FeePlanComponent.code
+  componentCode String? @map("component_code") @db.VarChar(50)
+
+  recurring Boolean @default(true)
+
+  effectiveFromSemesterId  String? @map("effective_from_semester_id") @db.Uuid
+  effectiveUntilSemesterId String? @map("effective_until_semester_id") @db.Uuid
+
+  status ScholarshipStatus @default(PENDING)
+
+  reason String? @db.VarChar(500)
+
+  approvedById String?   @map("approved_by_id") @db.Uuid
+  approvedAt   DateTime? @map("approved_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  student Student @relation("StudentScholarships", fields: [studentId], references: [id], onDelete: Restrict)
+
+  effectiveFromSemester  Semester? @relation("ScholarshipFromSemester", fields: [effectiveFromSemesterId], references: [id], onDelete: Restrict)
+  effectiveUntilSemester Semester? @relation("ScholarshipUntilSemester", fields: [effectiveUntilSemesterId], references: [id], onDelete: Restrict)
+
+  approvedBy User? @relation("ScholarshipApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([studentId, status])
   @@index([status, recurring])
   @@map("scholarships")
 }
 
 // =====================================================
-// Fee voucher / challan (independent snapshot + window)
+// FEE VOUCHERS / CHALLANS
 // =====================================================
 
-// A printable challan for the whole fee or a single installment. Carries its
-// own snapshot so reprints are stable and prior vouchers are unaffected by
-// later fee changes. Visible to the student only within [validFrom, validUntil].
 model FeeVoucher {
-  id                 String        @id @default(uuid()) @db.Uuid
-  studentFeeRecordId String        @map("student_fee_record_id") @db.Uuid
-  installmentId      String?       @map("installment_id") @db.Uuid
-  voucherNo          String        @unique @map("voucher_no")
-  amountDue          Decimal       @map("amount_due") @db.Decimal(12, 2)
-  fineAmount         Decimal       @default(0) @map("fine_amount") @db.Decimal(12, 2)
-  totalAmount        Decimal       @map("total_amount") @db.Decimal(12, 2)
-  validFrom          DateTime      @map("valid_from")
-  validUntil         DateTime      @map("valid_until")
-  paymentChannel     String?       @map("payment_channel")
-  bankName           String?       @map("bank_name")
-  bankBranch         String?       @map("bank_branch")
-  iban               String?       @db.VarChar(64)
-  // Frozen breakdown used for printing/reprinting.
-  snapshotJson       Json          @map("snapshot_json")
-  status             VoucherStatus @default(ISSUED)
-  // Temporary block set by the finance desk for a whole class ("stop challan").
-  // The challan stays valid and can be reopened; while blocked it is hidden
-  // from the student portal. Visibility dates (validFrom/validUntil) are the
-  // separate "show challan till date" control.
-  blocked            Boolean       @default(false)
-  reissuedFromId     String?       @map("reissued_from_id") @db.Uuid
-  printedAt          DateTime?     @map("printed_at")
-  printedById        String?       @map("printed_by_id") @db.Uuid
-  issuedById         String?       @map("issued_by_id") @db.Uuid
-  // The operator's username is snapshotted as text, so the money trail keeps
-  // saying who issued/printed the challan even after that finance account is
-  // deleted. The FK is optional for the same reason.
-  issuedByName       String?       @map("issued_by_name") @db.VarChar(150)
-  printedByName      String?       @map("printed_by_name") @db.VarChar(150)
-  createdAt          DateTime      @default(now()) @map("created_at")
-  updatedAt          DateTime?     @updatedAt @map("updated_at")
+  id String @id @default(uuid()) @db.Uuid
 
-  studentFeeRecord StudentFeeRecord @relation(fields: [studentFeeRecordId], references: [id])
-  installment      FeeInstallment?  @relation(fields: [installmentId], references: [id])
-  reissuedFrom     FeeVoucher?      @relation("VoucherReissueChain", fields: [reissuedFromId], references: [id])
-  reissuedTo       FeeVoucher[]     @relation("VoucherReissueChain")
-  issuedBy         User?            @relation("VoucherIssuedBy", fields: [issuedById], references: [id])
-  printedBy        User?            @relation("VoucherPrintedBy", fields: [printedById], references: [id])
-  payments         PaymentRecord[]
+  studentFeeRecordId String  @map("student_fee_record_id") @db.Uuid
+  installmentId      String? @map("installment_id") @db.Uuid
 
-  @@index([studentFeeRecordId])
-  @@index([installmentId])
-  @@index([status, validUntil])
+  voucherNo String @unique @map("voucher_no")
+
+  type VoucherType
+
+  amountDue   Decimal @map("amount_due") @db.Decimal(12, 2)
+  fineAmount  Decimal @default(0) @map("fine_amount") @db.Decimal(12, 2)
+  totalAmount Decimal @map("total_amount") @db.Decimal(12, 2)
+
+  dueDate DateTime @map("due_date") @db.Date
+
+  paymentChannel String? @map("payment_channel")
+  bankName       String? @map("bank_name")
+  bankBranch     String? @map("bank_branch")
+  iban           String? @db.VarChar(64)
+
+  // Immutable printable breakdown
+  snapshotJson Json @map("snapshot_json")
+
+  status VoucherStatus @default(ISSUED)
+
+  blocked Boolean @default(false)
+
+  reissuedFromId String? @map("reissued_from_id") @db.Uuid
+
+  printedAt     DateTime? @map("printed_at")
+  printedById   String?   @map("printed_by_id") @db.Uuid
+  printedByName String?   @map("printed_by_name") @db.VarChar(150)
+
+  issuedById   String? @map("issued_by_id") @db.Uuid
+  issuedByName String? @map("issued_by_name") @db.VarChar(150)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  studentFeeRecord StudentFeeRecord @relation(fields: [studentFeeRecordId], references: [id], onDelete: Restrict)
+  installment      FeeInstallment?  @relation(fields: [installmentId], references: [id], onDelete: Restrict)
+
+  reissuedFrom FeeVoucher?  @relation("VoucherReissueChain", fields: [reissuedFromId], references: [id], onDelete: Restrict)
+  reissuedTo   FeeVoucher[] @relation("VoucherReissueChain")
+
+  issuedBy  User? @relation("VoucherIssuedBy", fields: [issuedById], references: [id], onDelete: SetNull)
+  printedBy User? @relation("VoucherPrintedBy", fields: [printedById], references: [id], onDelete: SetNull)
+
+  payments PaymentRecord[]
+
+  @@index([studentFeeRecordId, status])
+  @@index([installmentId, status])
+  @@index([status, dueDate])
   @@map("fee_vouchers")
 }
 
 // =====================================================
-// Payment record (reconciliation)
+// PAYMENT RECORDS
 // =====================================================
 
 model PaymentRecord {
-  id                 String        @id @default(uuid()) @db.Uuid
-  studentFeeRecordId String        @map("student_fee_record_id") @db.Uuid
-  voucherId          String?       @map("voucher_id") @db.Uuid
-  installmentId      String?       @map("installment_id") @db.Uuid
-  amount             Decimal       @db.Decimal(12, 2)
-  method             PaymentMethod
-  transactionRef     String?       @map("transaction_ref")
-  bankName           String?       @map("bank_name")
-  paidAt             DateTime      @map("paid_at")
-  receivedById       String?       @map("received_by_id") @db.Uuid
-  // Cashier identity kept as text — see FeeVoucher.issuedByName.
-  receivedByName     String?       @map("received_by_name") @db.VarChar(150)
-  status             PaymentStatus @default(PENDING)
-  remarks            String?       @db.VarChar(500)
-  createdAt          DateTime      @default(now()) @map("created_at")
-  updatedAt          DateTime?     @updatedAt @map("updated_at")
+  id String @id @default(uuid()) @db.Uuid
 
-  studentFeeRecord StudentFeeRecord @relation(fields: [studentFeeRecordId], references: [id])
-  voucher          FeeVoucher?      @relation(fields: [voucherId], references: [id])
-  installment      FeeInstallment?  @relation(fields: [installmentId], references: [id])
-  receivedBy       User?            @relation("PaymentReceivedBy", fields: [receivedById], references: [id])
+  studentFeeRecordId String  @map("student_fee_record_id") @db.Uuid
+  voucherId          String? @map("voucher_id") @db.Uuid
+  installmentId      String? @map("installment_id") @db.Uuid
 
-  @@index([studentFeeRecordId])
+  amount Decimal @db.Decimal(12, 2)
+
+  method PaymentMethod
+
+  transactionRef String? @map("transaction_ref")
+  bankName       String? @map("bank_name")
+
+  attachmentUrl String? @map("attachment_url")
+
+  paidAt DateTime @map("paid_at") @db.Timestamptz(6)
+
+  // Person who received cash or entered the payment
+  receivedById   String? @map("received_by_id") @db.Uuid
+  receivedByName String? @map("received_by_name") @db.VarChar(150)
+
+  // Verification
+  status PaymentStatus @default(PENDING)
+
+  verifiedById String?   @map("verified_by_id") @db.Uuid
+  verifiedAt   DateTime? @map("verified_at")
+
+  rejectedById    String?   @map("rejected_by_id") @db.Uuid
+  rejectedAt      DateTime? @map("rejected_at")
+  rejectionReason String?   @map("rejection_reason") @db.VarChar(500)
+
+  // Reversal
+  reversedAt     DateTime? @map("reversed_at")
+  reversedById   String?   @map("reversed_by_id") @db.Uuid
+  reversalReason String?   @map("reversal_reason") @db.VarChar(500)
+
+  remarks String? @db.VarChar(500)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  studentFeeRecord StudentFeeRecord @relation(fields: [studentFeeRecordId], references: [id], onDelete: Restrict)
+  voucher          FeeVoucher?      @relation(fields: [voucherId], references: [id], onDelete: Restrict)
+  installment      FeeInstallment?  @relation(fields: [installmentId], references: [id], onDelete: Restrict)
+
+  receivedBy User? @relation("PaymentReceivedBy", fields: [receivedById], references: [id], onDelete: SetNull)
+  verifiedBy User? @relation("PaymentVerifiedBy", fields: [verifiedById], references: [id], onDelete: SetNull)
+  rejectedBy User? @relation("PaymentRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
+  reversedBy User? @relation("PaymentReversedBy", fields: [reversedById], references: [id], onDelete: SetNull)
+
+  @@index([studentFeeRecordId, status])
   @@index([voucherId])
   @@index([installmentId])
   @@index([status, paidAt])
+  @@index([transactionRef])
   @@map("payment_records")
 }
 
 // =====================================================
-// Per-semester payment due date (set by the finance portal)
-// =====================================================
-
-// Fee plans are degree-wide templates, so the payment due date lives here
-// instead: finance sets one due date per semester. Assignments snapshot it
-// onto StudentFeeRecord; setting it later backfills records that have none.
-model SemesterDueDate {
-  id         String    @id @default(uuid()) @db.Uuid
-  semesterId String    @unique @map("semester_id") @db.Uuid
-  dueDate    DateTime  @map("due_date") @db.Date
-  setById    String?   @map("set_by_id") @db.Uuid
-  createdAt  DateTime  @default(now()) @map("created_at")
-  updatedAt  DateTime? @updatedAt @map("updated_at")
-
-  semester Semester @relation(fields: [semesterId], references: [id])
-  setBy    User?    @relation("SemesterDueDateSetBy", fields: [setById], references: [id])
-
-  @@map("semester_due_dates")
-}
-
-// =====================================================
-// Audit log (append-only trail of money mutations)
+// FINANCE AUDIT LOG
+// Append-only financial activity history
 // =====================================================
 
 model AuditLog {
-  id         String   @id @default(uuid()) @db.Uuid
-  entity     String
-  entityId   String   @map("entity_id")
-  action     String
-  amount     Decimal? @db.Decimal(12, 2)
-  beforeJson Json?    @map("before_json")
-  afterJson  Json?    @map("after_json")
-  remarks    String?  @db.VarChar(500)
-  actorId    String?  @map("actor_id") @db.Uuid
-  createdAt  DateTime @default(now()) @map("created_at")
+  id String @id @default(uuid()) @db.Uuid
 
-  actor User? @relation("FinanceAuditActor", fields: [actorId], references: [id])
+  entity   String
+  entityId String @map("entity_id") @db.Uuid
+
+  action String
+
+  amount Decimal? @db.Decimal(12, 2)
+
+  beforeJson Json? @map("before_json")
+  afterJson  Json? @map("after_json")
+
+  remarks String? @db.VarChar(500)
+
+  actorId   String? @map("actor_id") @db.Uuid
+  actorName String? @map("actor_name") @db.VarChar(150)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  actor User? @relation("FinanceAuditActor", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([entity, entityId])
   @@index([actorId])

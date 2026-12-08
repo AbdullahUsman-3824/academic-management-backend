@@ -61,7 +61,6 @@ model AcademicSession {
   academicYear    AcademicYear            @relation("AcademicYearSessions", fields: [academicYearId], references: [id])
   allocations     CourseAllocation[]
   academicRecords StudentAcademicRecord[]
-  batchFeePlans   BatchFeePlan[]
 
   @@map("academic_sessions")
 }
@@ -118,8 +117,6 @@ model Semester {
   academicRecords        StudentAcademicRecord[]
   batchSemesters         BatchSemester[]
   batchCurrentSemester   Batch[]                 @relation("BatchCurrentSemester")
-  batchFeePlans          BatchFeePlan[]          @relation("BatchFeePlanSemester")
-  dueDateSetting         SemesterDueDate?
   scholarshipsFrom       Scholarship[]           @relation("ScholarshipFromSemester")
   scholarshipsUntil      Scholarship[]           @relation("ScholarshipUntilSemester")
 

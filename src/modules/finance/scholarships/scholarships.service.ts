@@ -38,10 +38,10 @@ export class ScholarshipsService {
     }
   }
 
-  private validateScope(scope: ScholarshipScope, componentLabel?: string | null) {
-    if (scope === ScholarshipScope.COMPONENT && !componentLabel?.trim()) {
+  private validateScope(scope: ScholarshipScope, componentCode?: string | null) {
+    if (scope === ScholarshipScope.COMPONENT && !componentCode?.trim()) {
       throw new BadRequestException(
-        'A component-scoped scholarship needs a componentLabel',
+        'A component-scoped scholarship needs a componentCode',
       );
     }
   }
@@ -70,11 +70,13 @@ export class ScholarshipsService {
 
     this.validateValue(dto.type, dto.value);
     const scope = dto.scope ?? ScholarshipScope.ALL_COMPONENTS;
-    this.validateScope(scope, dto.componentLabel);
+    this.validateScope(scope, dto.componentCode);
     await this.assertSemesters(this.prisma, [
       dto.effectiveFromSemesterId,
       dto.effectiveUntilSemesterId,
     ]);
+
+    const status = dto.status ?? ScholarshipStatus.ACTIVE;
 
     return this.prisma.$transaction(
       async (tx) => {
@@ -85,16 +87,17 @@ export class ScholarshipsService {
             type: dto.type,
             value: dto.value,
             scope,
-            componentLabel:
+            componentCode:
               scope === ScholarshipScope.COMPONENT
-                ? dto.componentLabel?.trim()
+                ? dto.componentCode?.trim()
                 : null,
             recurring: dto.recurring ?? true,
             effectiveFromSemesterId: dto.effectiveFromSemesterId ?? null,
             effectiveUntilSemesterId: dto.effectiveUntilSemesterId ?? null,
-            status: dto.status ?? ScholarshipStatus.ACTIVE,
+            status,
             reason: dto.reason?.trim(),
             approvedById: actorId ?? null,
+            approvedAt: status === ScholarshipStatus.ACTIVE ? new Date() : null,
           },
         });
 
@@ -155,12 +158,14 @@ export class ScholarshipsService {
       orderBy: { createdAt: 'desc' },
       include: {
         installments: { orderBy: { sequence: 'asc' } },
-        batchFeePlan: { select: { semester: { select: { number: true } } } },
+        studentAcademicRecord: {
+          select: { semester: { select: { number: true } } },
+        },
       },
     });
     if (!record) return null;
 
-    const semesterNumber = record.batchFeePlan?.semester?.number;
+    const semesterNumber = record.studentAcademicRecord?.semester?.number;
     const scholarships = await tx.scholarship.findMany({
       where: { studentId, status: ScholarshipStatus.ACTIVE, recurring: true },
       select: {
@@ -169,7 +174,7 @@ export class ScholarshipsService {
         type: true,
         value: true,
         scope: true,
-        componentLabel: true,
+        componentCode: true,
         effectiveFromSemester: { select: { number: true } },
         effectiveUntilSemester: { select: { number: true } },
       },
@@ -196,7 +201,7 @@ export class ScholarshipsService {
         type: s.type,
         value: s.value,
         scope: s.scope,
-        componentLabel: s.componentLabel,
+        componentCode: s.componentCode,
       })),
     );
 
@@ -240,7 +245,7 @@ export class ScholarshipsService {
 
     return {
       recordId: record.id,
-      semesterNumber: record.batchFeePlan?.semester?.number ?? null,
+      semesterNumber: semesterNumber ?? null,
       previousNet: record.netAmount.toString(),
       netAmount: paisaToAmount(newNetPaisa),
       discountAmount: paisaToAmount(newDiscountPaisa),
@@ -277,11 +282,11 @@ export class ScholarshipsService {
         discountAmount: true,
         paidAmount: true,
         netAmount: true,
-        dueDate: true,
         installmentCount: true,
         status: true,
-        batchFeePlan: {
-          select: { name: true, semester: { select: { number: true } } },
+        batchFeePlan: { select: { name: true } },
+        studentAcademicRecord: {
+          select: { semester: { select: { number: true } } },
         },
       },
     });
@@ -291,12 +296,11 @@ export class ScholarshipsService {
     return {
       recordId: record.id,
       planName: record.batchFeePlan?.name ?? null,
-      semesterNumber: record.batchFeePlan?.semester?.number ?? null,
+      semesterNumber: record.studentAcademicRecord?.semester?.number ?? null,
       totalAmount: record.totalAmount.toString(),
       discountAmount: record.discountAmount.toString(),
       paidAmount: record.paidAmount.toString(),
       currentPayable: record.netAmount.toString(),
-      dueDate: record.dueDate,
       installmentCount: record.installmentCount,
       status: record.status,
     };
@@ -363,10 +367,10 @@ export class ScholarshipsService {
     if (dto.value !== undefined) {
       this.validateValue(dto.type ?? existing.type, dto.value);
     }
-    if (dto.scope !== undefined || dto.componentLabel !== undefined) {
+    if (dto.scope !== undefined || dto.componentCode !== undefined) {
       this.validateScope(
         dto.scope ?? existing.scope,
-        dto.componentLabel ?? undefined,
+        dto.componentCode ?? undefined,
       );
     }
     await this.assertSemesters(this.prisma, [
@@ -382,8 +386,8 @@ export class ScholarshipsService {
           ...(dto.type !== undefined && { type: dto.type }),
           ...(dto.value !== undefined && { value: dto.value }),
           ...(dto.scope !== undefined && { scope: dto.scope }),
-          ...(dto.componentLabel !== undefined && {
-            componentLabel: dto.componentLabel?.trim() ?? null,
+          ...(dto.componentCode !== undefined && {
+            componentCode: dto.componentCode?.trim() ?? null,
           }),
           ...(dto.recurring !== undefined && { recurring: dto.recurring }),
           ...(dto.effectiveFromSemesterId !== undefined && {
@@ -392,7 +396,12 @@ export class ScholarshipsService {
           ...(dto.effectiveUntilSemesterId !== undefined && {
             effectiveUntilSemesterId: dto.effectiveUntilSemesterId ?? null,
           }),
-          ...(dto.status !== undefined && { status: dto.status }),
+          ...(dto.status !== undefined && {
+            status: dto.status,
+            ...(dto.status === ScholarshipStatus.ACTIVE && {
+              approvedAt: new Date(),
+            }),
+          }),
           ...(dto.reason !== undefined && { reason: dto.reason?.trim() ?? null }),
         },
       });

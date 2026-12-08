@@ -15,7 +15,11 @@ import { QueryStudentsDto } from '../dto/query-students.dto';
 import { QueryStudentMarksDto } from '../dto/query-student-marks.dto';
 import { StudentStatus } from '../enums/student-status.enum';
 import { ROLES } from '../../../../common/constants/roles';
-import { CourseEnrollmentStatus } from '../../../../generated/prisma/enums';
+import {
+  CourseEnrollmentStatus,
+  ScholarshipScope,
+  ScholarshipStatus,
+} from '../../../../generated/prisma/enums';
 import type {
   StudentDetail,
   StudentListItem,
@@ -68,7 +72,7 @@ export class StudentsService {
 
   // ── Enroll one student ────────────────────────────────────────────────────
 
-  async create(dto: CreateStudentDto) {
+  async create(dto: CreateStudentDto, actorId?: string) {
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
     const defaultPassword = process.env.DEFAULT_STUDENT_PASSWORD;
     if (!defaultPassword) {
@@ -155,6 +159,41 @@ export class StudentsService {
           },
           tx,
         );
+
+        // 5. Optional concession granted at registration. It is recurring, so
+        // every future fee assignment for this student picks it up.
+        if (
+          dto.scholarshipType &&
+          dto.scholarshipValue != null &&
+          dto.scholarshipValue > 0
+        ) {
+          if (
+            dto.scholarshipType === 'PERCENTAGE' &&
+            dto.scholarshipValue > 100
+          ) {
+            throw new BadRequestException(
+              'A percentage scholarship cannot exceed 100%',
+            );
+          }
+          const title =
+            dto.scholarshipTitle?.trim() ||
+            (dto.scholarshipType === 'PERCENTAGE'
+              ? `${dto.scholarshipValue}% concession`
+              : `PKR ${dto.scholarshipValue.toLocaleString('en-PK')} concession`);
+          await tx.scholarship.create({
+            data: {
+              studentId: student.id,
+              title,
+              type: dto.scholarshipType,
+              value: dto.scholarshipValue,
+              scope: ScholarshipScope.ALL_COMPONENTS,
+              recurring: true,
+              status: ScholarshipStatus.ACTIVE,
+              reason: dto.scholarshipReason?.trim() || null,
+              approvedById: actorId ?? null,
+            },
+          });
+        }
 
         return {
           id: student.id,

@@ -1,152 +1,193 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { FeePlansService } from './fee-plans.service';
-import { CreateFeePlanDto } from './dto/create-fee-plan.dto';
-import { CopyFeePlanDto } from './dto/copy-fee-plan.dto';
+import { UpsertFeeStructureDto } from './dto/create-fee-plan.dto';
+import { FeeComponentType } from '../../../generated/prisma/enums';
 
-interface CreateData {
-  totalAmount: number;
-  installmentCount: number;
-  graceDays?: number;
-  status?: string;
-  [k: string]: unknown;
-}
+function buildPrisma(
+  opts: { batch?: unknown; latest?: unknown; withRecords?: boolean } = {},
+) {
+  const created: Record<string, unknown>[] = [];
 
-interface BuildOpts {
-  batch?: unknown;
-  session?: unknown;
-  semester?: unknown;
-  clash?: unknown;
-  source?: unknown;
-}
+  const row = (id: string, data: Record<string, unknown>) => {
+    const componentData =
+      (data.components as { create?: Record<string, unknown>[] })?.create ?? [];
+    return {
+      id,
+      batchId: 'b1',
+      name: 'LLB 2027 fee structure',
+      version: 1,
+      currency: 'PKR',
+      status: 'ACTIVE',
+      graceDays: 0,
+      dailyFineAmount: '0',
+      fineCap: null,
+      installmentCount: 1,
+      updatedAt: null,
+      ...data,
+      components: componentData.map((c, index) => ({
+        id: `cmp-${id}-${index + 1}`,
+        displayOrder: index + 1,
+        ...c,
+      })),
+      batch: { id: 'b1', name: 'LLB 2027' },
+      _count: { feeRecords: opts.withRecords ? 3 : 0 },
+    };
+  };
 
-function buildPrisma(opts: BuildOpts = {}) {
   const tx = {
     batchFeePlan: {
-      create: jest.fn(({ data }: { data: CreateData }) => ({
-        id: 'plan-new',
-        totalAmount: data.totalAmount,
-        installmentCount: data.installmentCount,
-        status: data.status,
-      })),
-      update: jest.fn(({ data }: { data: CreateData }) => ({
-        id: 'plan-1',
-        totalAmount: data.totalAmount,
-        installmentCount: data.installmentCount,
-        status: data.status,
-      })),
+      findFirst: jest.fn(() => opts.latest ?? null),
+      create: jest.fn(({ data }: { data: Record<string, unknown> }) => {
+        created.push(data);
+        return row(`plan-${created.length}`, data);
+      }),
+      update: jest.fn(({ data }: { data: Record<string, unknown> }) =>
+        row('plan-1', data),
+      ),
     },
-    auditLog: { create: jest.fn(({ data }: { data: unknown }) => data) },
+    auditLog: { create: jest.fn(() => ({})) },
   };
 
   const prisma = {
     batch: {
-      findUnique: jest.fn(() => ('batch' in opts ? opts.batch : { id: 'b1' })),
-    },
-    academicSession: {
       findUnique: jest.fn(() =>
-        'session' in opts ? opts.session : { id: 's1' },
-      ),
-    },
-    semester: {
-      findUnique: jest.fn(() =>
-        'semester' in opts
-          ? opts.semester
-          : { id: 'sem1', number: 3, isActive: true },
+        'batch' in opts
+          ? opts.batch
+          : { id: 'b1', name: 'LLB 2027' },
       ),
     },
     batchFeePlan: {
-      findUnique: jest.fn(
-        (a: { where: Record<string, unknown> }) =>
-          a.where?.id !== undefined ? opts.source ?? null : opts.clash ?? null,
-      ),
+      findFirst: jest.fn(() => opts.latest ?? null),
+      findMany: jest.fn(() => []),
     },
-    $transaction: jest.fn(
-      (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
-    ),
+    $transaction: jest.fn((fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
   };
 
-  return { prisma: prisma as unknown as PrismaService, tx };
+  return { prisma: prisma as unknown as PrismaService, tx, created };
 }
 
-const baseCreate: CreateFeePlanDto = {
-  batchId: 'b1',
-  academicSessionId: 's1',
-  semesterId: 'sem1',
-  totalAmount: 50000,
-  installmentCount: 2,
-  dueDate: '2027-01-15',
+const base: UpsertFeeStructureDto = {
+  components: [
+    {
+      code: 'tuition',
+      name: 'Tuition Fee',
+      type: FeeComponentType.RECURRING,
+      amount: 60000,
+    },
+    {
+      code: 'admission',
+      name: 'Admission Fee',
+      type: FeeComponentType.ONE_TIME,
+      amount: 10000,
+    },
+  ],
+  graceDays: 3,
+  dailyFineAmount: 100,
 };
 
-describe('FeePlansService', () => {
-  it('creates a DRAFT plan and writes an audit entry', async () => {
-    const { prisma, tx } = buildPrisma();
+describe('FeePlansService (degree-wide structure)', () => {
+  it('creates a versioned structure with flat components', async () => {
+    const { prisma, tx, created } = buildPrisma();
     const service = new FeePlansService(prisma);
 
-    const plan = await service.create(baseCreate, 'admin-1');
+    const result = await service.upsert('b1', base, 'admin-1');
 
     expect(tx.batchFeePlan.create).toHaveBeenCalled();
+    expect(created[0].batchId).toBe('b1');
+    expect(created[0].version).toBe(1);
+    expect(
+      (created[0].components as { create: unknown[] }).create,
+    ).toHaveLength(2);
+    expect(result.recurringTotal).toBe('60000.00');
+    expect(result.firstSemesterTotal).toBe('70000.00');
+    expect(result.version).toBe(1);
     expect(tx.auditLog.create).toHaveBeenCalled();
-    expect(tx.batchFeePlan.create.mock.calls[0][0].data.status).toBe('DRAFT');
-    expect(plan.installmentCount).toBe(2);
   });
 
-  it('rejects a duplicate plan for the same batch/session/semester', async () => {
-    const { prisma } = buildPrisma({ clash: { id: 'existing' } });
+  it('edits the current plan in place while no fee records reference it', async () => {
+    const { prisma, tx } = buildPrisma({
+      latest: { id: 'plan-1', version: 2, _count: { feeRecords: 0 } },
+    });
     const service = new FeePlansService(prisma);
 
-    await expect(service.create(baseCreate)).rejects.toBeInstanceOf(
-      ConflictException,
+    await service.upsert('b1', base);
+
+    expect(tx.batchFeePlan.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'plan-1' },
+        data: expect.objectContaining({
+          components: expect.objectContaining({ deleteMany: {} }),
+        }),
+      }),
     );
+    expect(tx.batchFeePlan.create).not.toHaveBeenCalled();
   });
 
-  it('rejects when the batch does not exist', async () => {
+  it('archives the used plan and publishes a new version', async () => {
+    const { prisma, tx, created } = buildPrisma({
+      latest: { id: 'plan-1', version: 2, _count: { feeRecords: 5 } },
+      withRecords: true,
+    });
+    const service = new FeePlansService(prisma);
+
+    await service.upsert('b1', base);
+
+    expect(tx.batchFeePlan.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'plan-1' },
+        data: { status: 'ARCHIVED' },
+      }),
+    );
+    expect(created[0].version).toBe(3);
+  });
+
+  it('rejects a batch that does not exist', async () => {
     const { prisma } = buildPrisma({ batch: null });
     const service = new FeePlansService(prisma);
-
-    await expect(service.create(baseCreate)).rejects.toBeInstanceOf(
+    await expect(service.upsert('missing', base)).rejects.toBeInstanceOf(
       NotFoundException,
     );
   });
 
-  it('rejects an inactive semester', async () => {
-    const { prisma } = buildPrisma({
-      semester: { id: 'sem1', number: 3, isActive: false },
-    });
+  it('rejects an empty structure', async () => {
+    const { prisma } = buildPrisma();
     const service = new FeePlansService(prisma);
-
-    await expect(service.create(baseCreate)).rejects.toThrow(/not active/);
+    await expect(
+      service.upsert('b1', { components: [] }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('copies a source plan, preserving terms and defaulting to DRAFT', async () => {
-    const source = {
-      id: 'plan-src',
-      name: 'Spring S3',
-      totalAmount: 45000,
-      currency: 'PKR',
-      installmentCount: 3,
-      dueDate: new Date('2026-05-01'),
-      graceDays: 7,
-      dailyFineAmount: 100,
-      fineCap: 1000,
-      components: [{ name: 'Tuition', amount: 45000 }],
-    };
-    const { prisma, tx } = buildPrisma({ source });
+  it('rejects a non-positive component amount', async () => {
+    const { prisma } = buildPrisma();
+    const service = new FeePlansService(prisma);
+    await expect(
+      service.upsert('b1', {
+        components: [
+          {
+            name: 'Tuition Fee',
+            type: FeeComponentType.RECURRING,
+            amount: 0,
+          },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('uniquifies duplicate component codes', async () => {
+    const { prisma, created } = buildPrisma();
     const service = new FeePlansService(prisma);
 
-    const dto: CopyFeePlanDto = {
-      sourcePlanId: 'plan-src',
-      batchId: 'b2',
-      academicSessionId: 's2',
-      semesterId: 'sem2',
-    };
-    await service.copy(dto, 'admin-1');
+    await service.upsert('b1', {
+      components: [
+        { code: 'fee', name: 'Tuition', type: FeeComponentType.RECURRING, amount: 100 },
+        { code: 'fee', name: 'Lab', type: FeeComponentType.RECURRING, amount: 50 },
+      ],
+    });
 
-    const data = tx.batchFeePlan.create.mock.calls[0][0].data;
-    expect(data.totalAmount).toBe(45000);
-    expect(data.installmentCount).toBe(3);
-    expect(data.graceDays).toBe(7);
-    expect(data.status).toBe('DRAFT');
-    expect(tx.auditLog.create).toHaveBeenCalled();
+    const rows = (created[0].components as {
+      create: { code: string }[];
+    }).create;
+    expect(rows.map((r) => r.code)).toEqual(['fee', 'fee_2']);
   });
 });

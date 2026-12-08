@@ -34,15 +34,15 @@ export const ROLE_PERMISSION_MAP: Record<string, string[]> = {
   // Finance officer: issues/reprints slips, applies the admin-set fine, and
   // verifies payments manually. Creating fee plans, applying scholarships and
   // reversing payments are admin-only and therefore NOT mapped here.
-  // Read access to batches/students/sections is granted so finance can build and
-  // view fee records against the academic structure.
+  // Read access to batches/students/sections/sessions is granted so finance can
+  // resolve the active session and build/view fee records against the academic
+  // structure.
   [ROLES.FINANCE]: [
     PERMISSIONS.STUDENT_READ,
     PERMISSIONS.BATCH_READ,
     PERMISSIONS.SECTION_READ,
+    PERMISSIONS.ACADEMIC_SESSION_READ,
     PERMISSIONS.BATCH_FEE_PLAN_READ,
-    PERMISSIONS.SEMESTER_DUE_DATE_READ,
-    PERMISSIONS.SEMESTER_DUE_DATE_UPDATE,
     PERMISSIONS.FEE_RECORD_CREATE,
     PERMISSIONS.FEE_RECORD_READ,
     PERMISSIONS.FEE_RECORD_UPDATE,

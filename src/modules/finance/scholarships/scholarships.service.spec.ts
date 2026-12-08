@@ -55,6 +55,9 @@ function buildPrisma(opts: { student?: unknown; semesters?: unknown[] } = {}) {
           : null,
       ),
     },
+    studentFeeRecord: {
+      findFirst: jest.fn(() => null),
+    },
     auditLog: { create: jest.fn(({ data }: { data: unknown }) => data) },
   };
 
@@ -113,7 +116,7 @@ describe('ScholarshipsService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rejects a component-scoped scholarship without a componentLabel', async () => {
+  it('rejects a component-scoped scholarship without a componentCode', async () => {
     const { prisma } = buildPrisma();
     const service = new ScholarshipsService(prisma);
 

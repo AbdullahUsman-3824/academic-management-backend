@@ -1,155 +1,295 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
+import { VouchersService } from '../vouchers/vouchers.service';
 import { FeeRecordsService } from './fee-records.service';
 
-interface InstallmentInput {
-  sequence: number;
-  amount: string;
-  dueDate: Date;
+interface AcademicRecord {
+  id: string;
+  studentId: string;
+  semesterId: string;
+  semester: { number: number } | null;
+  section: { batchId: string } | null;
+  student: { batchId: string };
 }
-interface RecordData {
+
+interface StructureRow {
+  id: string;
+  batchId: string;
+  name: string;
+  status: string;
+  graceDays: number;
+  dailyFineAmount: number;
+  fineCap: number | null;
+  installmentCount: number;
+  components: Array<{
+    code: string;
+    name: string;
+    type: 'RECURRING' | 'ONE_TIME';
+    amount: number;
+    displayOrder: number;
+  }>;
+}
+
+interface RecordCreateData {
   studentId: string;
   studentAcademicRecordId: string;
+  batchFeePlanId: string;
   totalAmount: string;
   discountAmount: string;
   netAmount: string;
   scholarshipSnapshot: unknown;
-  installments: { create: InstallmentInput[] };
-}
-
-interface Plan {
-  id: string;
-  batchId: string;
-  academicSessionId: string;
-  semesterId: string;
-  status: string;
-  totalAmount: number;
+  componentsSnapshot: unknown;
   installmentCount: number;
-  dueDate: Date;
-  graceDays: number;
-  dailyFineAmount: number;
-  fineCap: number | null;
-  components: unknown;
-  semester: { number: number };
-}
-
-function makePlan(overrides: Partial<Plan> = {}): Plan {
-  return {
-    id: 'plan-1',
-    batchId: 'batch-1',
-    academicSessionId: 'session-1',
-    semesterId: 'sem-1',
-    status: 'ACTIVE',
-    totalAmount: 1000,
-    installmentCount: 3,
-    dueDate: new Date('2027-01-10T00:00:00.000Z'),
-    graceDays: 0,
-    dailyFineAmount: 0,
-    fineCap: null,
-    components: null,
-    semester: { number: 3 },
-    ...overrides,
+  installments: {
+    create: Array<{ sequence: number; amount: string }>;
   };
 }
 
+const makeRecord = (over: Partial<AcademicRecord> = {}): AcademicRecord => ({
+  id: 'ar-1',
+  studentId: 'stu-1',
+  semesterId: 'sem-1',
+  semester: { number: 1 },
+  section: { batchId: 'batch-1' },
+  student: { batchId: 'batch-1' },
+  ...over,
+});
+
+const makeStructure = (over: Partial<StructureRow> = {}): StructureRow => ({
+  id: 'plan-1',
+  batchId: 'batch-1',
+  name: 'LLB 2026 fee structure',
+  status: 'ACTIVE',
+  graceDays: 0,
+  dailyFineAmount: 0,
+  fineCap: null,
+  installmentCount: 3,
+  components: [
+    { code: 'tuition', name: 'Tuition', type: 'RECURRING', amount: 1000, displayOrder: 1 },
+    { code: 'admission', name: 'Admission', type: 'ONE_TIME', amount: 200, displayOrder: 2 },
+  ],
+  ...over,
+});
+
 interface BuildOpts {
-  plan?: Plan | null;
-  targets?: Array<{ id: string; studentId: string }>;
-  existing?: Array<{ studentAcademicRecordId: string }>;
+  session?: { id: string; name: string } | null;
+  records?: AcademicRecord[];
+  structures?: StructureRow[];
+  batchNames?: Array<{ id: string; name: string }>;
   scholarships?: Array<Record<string, unknown>>;
+  existing?: ExistingRecord[];
+  liveVouchers?: Array<{
+    studentFeeRecordId: string;
+    installmentId: string | null;
+  }>;
+  voucherIssues?: number;
 }
 
-function buildPrisma(opts: BuildOpts) {
+interface ExistingRecord {
+  id: string;
+  studentAcademicRecordId: string;
+  batchFeePlanId: string;
+  installmentCount: number;
+  netAmount: string;
+  fineAmount: string;
+  paidAmount: string;
+  installments: Array<{
+    id: string;
+    status: string;
+    amount: string;
+    fineAmount: string;
+    paidAmount: string;
+  }>;
+}
+
+const makeExistingRecord = (
+  over: Partial<ExistingRecord> = {},
+): ExistingRecord => ({
+  id: 'rec-ar-2',
+  studentAcademicRecordId: 'ar-2',
+  batchFeePlanId: 'plan-1',
+  installmentCount: 3,
+  netAmount: '1200.00',
+  fineAmount: '0.00',
+  paidAmount: '0.00',
+  installments: [
+    { id: 'inst-1', status: 'PENDING', amount: '400.00', fineAmount: '0.00', paidAmount: '0.00' },
+    { id: 'inst-2', status: 'PENDING', amount: '400.00', fineAmount: '0.00', paidAmount: '0.00' },
+    { id: 'inst-3', status: 'PENDING', amount: '400.00', fineAmount: '0.00', paidAmount: '0.00' },
+  ],
+  ...over,
+});
+
+function buildPrisma(opts: BuildOpts = {}) {
   let counter = 0;
-  const createdRecords: RecordData[] = [];
-  const auditRows: unknown[] = [];
+  const createdRecords: RecordCreateData[] = [];
 
   const tx = {
     studentFeeRecord: {
-      create: jest.fn(
-        ({ data }: { data: RecordData }): {
-          id: string;
-          studentId: string;
-          netAmount: string;
-          discountAmount: string;
-          installments: Array<{ id: string }>;
-        } => {
-          createdRecords.push(data);
-          return {
-            id: `rec-${++counter}`,
-            studentId: data.studentId,
-            netAmount: data.netAmount,
-            discountAmount: data.discountAmount,
-            installments: data.installments.create.map((_, i) => ({
-              id: `inst-${i}`,
-            })),
-          };
-        },
-      ),
-    },
-    auditLog: {
-      create: jest.fn(({ data }: { data: unknown }) => {
-        auditRows.push(data);
-        return data;
+      create: jest.fn(({ data }: { data: RecordCreateData }) => {
+        createdRecords.push(data);
+        return {
+          id: `rec-${++counter}`,
+          studentId: data.studentId,
+          netAmount: data.netAmount,
+          discountAmount: data.discountAmount,
+          installments: data.installments.create.map((_, i) => ({
+            id: `inst-${i}`,
+          })),
+        };
       }),
     },
+    auditLog: { create: jest.fn(({ data }: { data: unknown }) => data) },
   };
 
   const prisma = {
-    batchFeePlan: { findUnique: jest.fn(() => opts.plan ?? null) },
-    studentAcademicRecord: {
-      findMany: jest.fn(() => opts.targets ?? []),
+    academicSession: {
+      findUnique: jest.fn(() =>
+        'session' in opts
+          ? opts.session
+          : { id: 'session-1', name: 'Fall 2026' },
+      ),
     },
-    studentFeeRecord: { findMany: jest.fn(() => opts.existing ?? []) },
-    scholarship: { findMany: jest.fn(() => opts.scholarships ?? []) },
+    studentAcademicRecord: {
+      findMany: jest.fn(() => opts.records ?? []),
+    },
+    batchFeePlan: {
+      findMany: jest.fn(() => opts.structures ?? []),
+    },
+    batch: {
+      findMany: jest.fn(() => opts.batchNames ?? []),
+    },
+    scholarship: {
+      findMany: jest.fn(() => opts.scholarships ?? []),
+    },
+    studentFeeRecord: {
+      findMany: jest.fn(() => opts.existing ?? []),
+    },
+    feeVoucher: {
+      findMany: jest.fn(() => opts.liveVouchers ?? []),
+    },
     $transaction: jest.fn(
       (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
     ),
   };
 
+  const vouchers = {
+    issueForRecords: jest.fn(() =>
+      Promise.resolve({ issued: opts.voucherIssues ?? 0 }),
+    ),
+  };
+
   return {
     prisma: prisma as unknown as PrismaService,
+    vouchers: vouchers as unknown as VouchersService,
     tx,
     createdRecords,
-    auditRows,
   };
 }
 
-describe('FeeRecordsService.assignBulk', () => {
-  it('creates snapshot records with 3 installments summing to the net amount', async () => {
-    const { prisma, createdRecords } = buildPrisma({
-      plan: makePlan(),
-      targets: [
-        { id: 'rec-a', studentId: 'stu-1' },
-        { id: 'rec-b', studentId: 'stu-2' },
+describe('FeeRecordsService.previewSession', () => {
+  it('groups per batch + semester and only charges one-time fees in semester 1', async () => {
+    const { prisma, vouchers } = buildPrisma({
+      records: [
+        makeRecord({ id: 'ar-1' }),
+        makeRecord({ id: 'ar-2', studentId: 'stu-2' }),
+        makeRecord({
+          id: 'ar-3',
+          studentId: 'stu-3',
+          semesterId: 'sem-3',
+          semester: { number: 3 },
+          section: { batchId: 'batch-2' },
+          student: { batchId: 'batch-2' },
+        }),
       ],
+      structures: [makeStructure()],
+      batchNames: [
+        { id: 'batch-1', name: 'LLB 2026' },
+        { id: 'batch-2', name: 'LLB 2027' },
+      ],
+      existing: [makeExistingRecord()],
     });
-    const service = new FeeRecordsService(prisma);
+    const service = new FeeRecordsService(prisma, vouchers);
 
-    const result = await service.assignBulk({
-      feePlanId: 'plan-1',
-      assignAllInBatch: true,
-    });
+    const res = await service.previewSession('session-1');
 
-    expect(result.created).toBe(2);
-    expect(result.skipped).toBe(0);
-    expect(createdRecords).toHaveLength(2);
+    expect(res.totals.students).toBe(3);
+    expect(res.totals.batches).toBe(2);
+    expect(res.totals.assigned).toBe(1);
+    expect(res.totals.studentsWithChallans).toBe(0);
+    expect(res.totals.studentsMissingChallans).toBe(1);
+    expect(res.totals.studentsToIssue).toBe(2);
 
-    for (const data of createdRecords) {
-      expect(data.totalAmount).toBe('1000.00');
-      expect(data.netAmount).toBe('1000.00');
-      const amounts = data.installments.create.map((i) =>
-        Math.round(Number(i.amount) * 100),
-      );
-      expect(amounts).toEqual([33333, 33333, 33334]);
-      expect(amounts.reduce((a, b) => a + b, 0)).toBe(100000);
-    }
+    const sem1 = res.rows.find((r) => r.batchId === 'batch-1');
+    expect(sem1?.students).toBe(2);
+    expect(sem1?.assigned).toBe(1);
+    expect(sem1?.studentsMissingChallans).toBe(1);
+    expect(sem1?.oneTime).toBe('200.00');
+    expect(sem1?.feePerStudent).toBe('1200.00');
+
+    const noStructure = res.rows.find((r) => r.batchId === 'batch-2');
+    expect(noStructure?.structureExists).toBe(false);
+    expect(noStructure?.feePerStudent).toBe('0.00');
   });
 
-  it('auto-applies an active recurring scholarship into the snapshot', async () => {
-    const { prisma, createdRecords } = buildPrisma({
-      plan: makePlan({ installmentCount: 1 }),
-      targets: [{ id: 'rec-a', studentId: 'stu-1' }],
+  it('throws for an unknown session', async () => {
+    const { prisma, vouchers } = buildPrisma({ session: null });
+    const service = new FeeRecordsService(prisma, vouchers);
+    await expect(service.previewSession('missing')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+});
+
+describe('FeeRecordsService.assignSession', () => {
+  it('creates a snapshot per student and splits the net amount', async () => {
+    const { prisma, vouchers, createdRecords } = buildPrisma({
+      records: [makeRecord()],
+      structures: [makeStructure()],
+    });
+    const service = new FeeRecordsService(prisma, vouchers);
+
+    const res = await service.assignSession({
+      academicSessionId: 'session-1',
+      installmentCount: 2,
+    });
+
+    expect(res.created).toBe(1);
+    expect(res.skipped).toBe(0);
+    expect(createdRecords).toHaveLength(1);
+
+    const data = createdRecords[0];
+    expect(data.totalAmount).toBe('1200.00'); // recurring + one-time (sem 1)
+    expect(data.netAmount).toBe('1200.00');
+    expect(data.installmentCount).toBe(2);
+
+    const amounts = data.installments.create.map((i) =>
+      Math.round(Number(i.amount) * 100),
+    );
+    expect(amounts).toEqual([60000, 60000]);
+  });
+
+  it('charges only recurring fees after the first semester', async () => {
+    const { prisma, vouchers, createdRecords } = buildPrisma({
+      records: [
+        makeRecord({
+          semesterId: 'sem-3',
+          semester: { number: 3 },
+        }),
+      ],
+      structures: [makeStructure()],
+    });
+    const service = new FeeRecordsService(prisma, vouchers);
+
+    await service.assignSession({ academicSessionId: 'session-1' });
+
+    expect(createdRecords[0].totalAmount).toBe('1000.00');
+  });
+
+  it('applies an active recurring scholarship', async () => {
+    const { prisma, vouchers, createdRecords } = buildPrisma({
+      records: [makeRecord()],
+      structures: [makeStructure()],
       scholarships: [
         {
           id: 'sch-1',
@@ -158,61 +298,101 @@ describe('FeeRecordsService.assignBulk', () => {
           type: 'PERCENTAGE',
           value: 10,
           scope: 'ALL_COMPONENTS',
-          componentLabel: null,
+          componentCode: null,
           effectiveFromSemester: null,
           effectiveUntilSemester: null,
         },
       ],
     });
-    const service = new FeeRecordsService(prisma);
+    const service = new FeeRecordsService(prisma, vouchers);
 
-    await service.assignBulk({ feePlanId: 'plan-1', assignAllInBatch: true });
+    await service.assignSession({ academicSessionId: 'session-1' });
 
-    expect(createdRecords[0].discountAmount).toBe('100.00');
-    expect(createdRecords[0].netAmount).toBe('900.00');
-    expect(createdRecords[0].scholarshipSnapshot).toHaveLength(1);
+    expect(createdRecords[0].discountAmount).toBe('120.00');
+    expect(createdRecords[0].netAmount).toBe('1080.00');
+    expect(
+      (createdRecords[0].scholarshipSnapshot as unknown[]).length,
+    ).toBe(1);
   });
 
-  it('skips students who already have a record for the plan (idempotent)', async () => {
-    const { prisma, createdRecords } = buildPrisma({
-      plan: makePlan({ installmentCount: 2 }),
-      targets: [
-        { id: 'rec-a', studentId: 'stu-1' },
-        { id: 'rec-b', studentId: 'stu-2' },
-      ],
-      existing: [{ studentAcademicRecordId: 'rec-a' }],
+  it('skips a student already assigned this semester', async () => {
+    const { prisma, vouchers, createdRecords } = buildPrisma({
+      records: [makeRecord({ id: 'ar-1' }), makeRecord({ id: 'ar-2', studentId: 'stu-2' })],
+      structures: [makeStructure()],
+      existing: [makeExistingRecord()],
     });
-    const service = new FeeRecordsService(prisma);
+    const service = new FeeRecordsService(prisma, vouchers);
 
-    const result = await service.assignBulk({
-      feePlanId: 'plan-1',
-      assignAllInBatch: true,
+    const res = await service.assignSession({
+      academicSessionId: 'session-1',
     });
 
-    expect(result.created).toBe(1);
-    expect(result.skipped).toBe(1);
-    expect(createdRecords).toHaveLength(1);
-    expect(createdRecords[0].studentAcademicRecordId).toBe('rec-b');
+    expect(res.created).toBe(1);
+    expect(res.skipped).toBe(1);
+    expect(res.skippedRecords[0].reason).toBe('already_assigned');
+    expect(createdRecords[0].studentAcademicRecordId).toBe('ar-1');
   });
 
-  it('rejects assigning a non-ACTIVE plan', async () => {
-    const { prisma } = buildPrisma({
-      plan: makePlan({ status: 'DRAFT' }),
-      targets: [{ id: 'rec-a', studentId: 'stu-1' }],
+  it('rejects when no batch has an active structure', async () => {
+    const { prisma, vouchers } = buildPrisma({
+      records: [makeRecord()],
+      structures: [makeStructure({ status: 'DRAFT' })],
     });
-    const service = new FeeRecordsService(prisma);
+    const service = new FeeRecordsService(prisma, vouchers);
 
     await expect(
-      service.assignBulk({ feePlanId: 'plan-1', assignAllInBatch: true }),
+      service.assignSession({ academicSessionId: 'session-1' }),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rejects when no students match the scope', async () => {
-    const { prisma } = buildPrisma({ plan: makePlan(), targets: [] });
-    const service = new FeeRecordsService(prisma);
+  it('rejects when the session has no students', async () => {
+    const { prisma, vouchers } = buildPrisma({
+      records: [],
+      structures: [makeStructure()],
+    });
+    const service = new FeeRecordsService(prisma, vouchers);
 
     await expect(
-      service.assignBulk({ feePlanId: 'plan-1', assignAllInBatch: true }),
+      service.assignSession({ academicSessionId: 'session-1' }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('requires a due date before generating challans', async () => {
+    const { prisma, vouchers } = buildPrisma({
+      records: [makeRecord()],
+      structures: [makeStructure()],
+    });
+    const service = new FeeRecordsService(prisma, vouchers);
+
+    await expect(
+      service.assignSession({
+        academicSessionId: 'session-1',
+        generateVouchers: true,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(vouchers.issueForRecords).not.toHaveBeenCalled();
+  });
+
+  it('issues challans for the new records when asked', async () => {
+    const { prisma, vouchers } = buildPrisma({
+      records: [makeRecord()],
+      structures: [makeStructure()],
+      voucherIssues: 1,
+    });
+    const service = new FeeRecordsService(prisma, vouchers);
+
+    const res = await service.assignSession({
+      academicSessionId: 'session-1',
+      generateVouchers: true,
+      voucherDueDate: '2027-03-31',
+    });
+
+    expect(vouchers.issueForRecords).toHaveBeenCalledWith(
+      expect.any(Array),
+      new Date('2027-03-31'),
+      undefined,
+    );
+    expect(res.vouchersIssued).toBe(1);
+    expect(res.voucherError).toBeNull();
   });
 });

@@ -10,15 +10,13 @@ import {
 
 /**
  * Reissue a challan after it expired (or was cancelled): a brand-new voucherNo,
- * a new validity window, an optional fresh late fine, and a reissue chain back
- * to the original. A PAID voucher cannot be reissued.
+ * a fresh due date supplied by finance, an optional late fine, and a reissue
+ * chain back to the original. A PAID voucher cannot be reissued.
  */
 export class ReissueVoucherDto {
+  /** New payment deadline for the reissued challan. */
   @IsDateString()
-  validFrom!: string;
-
-  @IsDateString()
-  validUntil!: string;
+  dueDate!: string;
 
   @IsOptional()
   @IsBoolean()

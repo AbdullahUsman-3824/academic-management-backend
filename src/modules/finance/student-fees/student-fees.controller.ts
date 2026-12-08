@@ -46,6 +46,23 @@ export class StudentFeesController {
   }
 
   @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
+  @Get('vouchers')
+  async vouchers(@CurrentUser() user: SafeUser) {
+    const data = await this.service.listMyVouchers(user.id);
+    return { success: true, data };
+  }
+
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
+  @Get('vouchers/:id')
+  async voucher(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.getMyVoucher(user.id, id);
+    return { success: true, data };
+  }
+
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('vouchers/:id/print')
   async print(
     @Param('id', ParseUUIDPipe) id: string,

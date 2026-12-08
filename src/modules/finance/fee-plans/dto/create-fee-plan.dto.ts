@@ -1,5 +1,4 @@
 import {
-  IsUUID,
   IsString,
   IsOptional,
   IsNumber,
@@ -8,61 +7,53 @@ import {
   Min,
   Max,
   IsArray,
+  ArrayNotEmpty,
   ValidateNested,
-  IsDateString,
   MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { FeePlanStatus } from '../../../../generated/prisma/enums';
+import {
+  FeeComponentType,
+  FeePlanStatus,
+} from '../../../../generated/prisma/enums';
 
-export class FeeComponentDto {
+/**
+ * One component of the batch's degree-wide structure. `code` is optional — a
+ * stable code is derived from the name when omitted. Amounts must be positive.
+ */
+export class FeePlanComponentDto {
+  @IsOptional()
   @IsString()
+  @MaxLength(50)
+  code?: string;
+
+  @IsString()
+  @MaxLength(120)
   name!: string;
 
+  @IsEnum(FeeComponentType)
+  type!: FeeComponentType;
+
   @IsNumber()
-  @Min(0)
+  @Min(0.01)
   amount!: number;
 }
 
-export class CreateFeePlanDto {
-  @IsUUID()
-  batchId!: string;
-
-  // Optional: when omitted the service resolves the active academic session.
-  @IsOptional()
-  @IsUUID()
-  academicSessionId?: string;
-
-  // Optional: when omitted the service resolves the batch's current semester.
-  @IsOptional()
-  @IsUUID()
-  semesterId?: string;
-
+/**
+ * Replace a batch's fee structure. RECURRING components apply every semester;
+ * ONE_TIME components are added only on the batch's first semester.
+ */
+export class UpsertFeeStructureDto {
   @IsOptional()
   @IsString()
   @MaxLength(150)
   name?: string;
 
-  @IsNumber()
-  @Min(0)
-  totalAmount!: number;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(3)
-  currency?: string;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(3)
-  installmentCount?: number;
-
-  // Legacy/optional: due dates are set per semester by the finance portal
-  // (SemesterDueDate), not on the degree-wide plan.
-  @IsOptional()
-  @IsDateString()
-  dueDate?: string;
+  @IsArray()
+  @ArrayNotEmpty()
+  @ValidateNested({ each: true })
+  @Type(() => FeePlanComponentDto)
+  components!: FeePlanComponentDto[];
 
   @IsOptional()
   @IsInt()
@@ -80,10 +71,10 @@ export class CreateFeePlanDto {
   fineCap?: number;
 
   @IsOptional()
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => FeeComponentDto)
-  components?: FeeComponentDto[];
+  @IsInt()
+  @Min(1)
+  @Max(3)
+  installmentCount?: number;
 
   @IsOptional()
   @IsEnum(FeePlanStatus)

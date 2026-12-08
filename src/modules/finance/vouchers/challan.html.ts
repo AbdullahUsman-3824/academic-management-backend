@@ -18,13 +18,15 @@ export interface ChallanSnapshot {
   batch: string;
   session: string;
   semesterNumber: number | null;
-  installment: { sequence: number; dueDate: string | null } | null;
+  installment: { sequence: number; dueDate?: string | null } | null;
   components: Array<{ name: string; amount: string }>;
   amountDue: string;
   fineAmount: string;
   totalAmount: string;
-  validFrom: string;
-  validUntil: string;
+  /** @deprecated legacy visibility window, kept so old snapshots still print. */
+  validFrom?: string;
+  /** @deprecated legacy visibility window, kept so old snapshots still print. */
+  validUntil?: string;
   bank: {
     name?: string | null;
     branch?: string | null;
@@ -37,7 +39,7 @@ export interface ChallanSnapshot {
   section?: string | null;
   /** Batch year range, e.g. "2027-2031". */
   sessionRange?: string | null;
-  /** Fee due date (the semester's date), distinct from the challan validity. */
+  /** The challan's payment deadline. */
   dueDate?: string | null;
   accountNumber?: string | null;
   /** Pre-computed DESCRIPTION rows; absent on older snapshots. */

@@ -42,8 +42,11 @@ export class StudentsController {
   @Post()
   @RequirePermissions(PERMISSIONS.STUDENT_CREATE)
   @HttpCode(HttpStatus.CREATED)
-  async create(@Body() dto: CreateStudentDto) {
-    const data = await this.studentsService.create(dto);
+  async create(
+    @Body() dto: CreateStudentDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.studentsService.create(dto, user.id);
     return {
       success: true,
       message: 'Student enrolled successfully',

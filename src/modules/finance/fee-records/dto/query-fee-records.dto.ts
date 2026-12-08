@@ -4,7 +4,6 @@ import {
   IsEnum,
   IsUUID,
   IsString,
-  IsDateString,
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -36,6 +35,18 @@ export class QueryFeeRecordsDto {
   semesterId?: string;
 
   @IsOptional()
+  @IsUUID()
+  academicYearId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  academicSessionId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  sectionId?: string;
+
+  @IsOptional()
   @IsEnum(FeeRecordStatus)
   status?: FeeRecordStatus;
 
@@ -44,13 +55,4 @@ export class QueryFeeRecordsDto {
   @IsOptional()
   @IsString()
   search?: string;
-
-  /** Inclusive due-date window (YYYY-MM-DD) — both ends optional. */
-  @IsOptional()
-  @IsDateString()
-  dueFrom?: string;
-
-  @IsOptional()
-  @IsDateString()
-  dueTo?: string;
 }

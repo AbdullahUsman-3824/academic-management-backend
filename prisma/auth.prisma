@@ -18,8 +18,10 @@ model User {
   issuedVouchers       FeeVoucher[]          @relation("VoucherIssuedBy")
   printedVouchers      FeeVoucher[]          @relation("VoucherPrintedBy")
   receivedPayments     PaymentRecord[]       @relation("PaymentReceivedBy")
-  auditLogs            AuditLog[]              @relation("FinanceAuditActor")
-  semesterDueDatesSet  SemesterDueDate[]       @relation("SemesterDueDateSetBy")
+  verifiedPayments     PaymentRecord[]       @relation("PaymentVerifiedBy")
+  rejectedPayments     PaymentRecord[]       @relation("PaymentRejectedBy")
+  reversedPayments     PaymentRecord[]       @relation("PaymentReversedBy")
+  auditLogs            AuditLog[]            @relation("FinanceAuditActor")
 
   @@map("users")
 }

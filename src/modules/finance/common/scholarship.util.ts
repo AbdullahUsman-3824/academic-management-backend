@@ -10,6 +10,7 @@ import { amountToPaisa } from './money.util';
 export interface FeeComponentInput {
   name: string;
   amount: number; // PKR (Decimal-ish)
+  code?: string;
 }
 
 export interface ScholarshipInput {
@@ -18,7 +19,7 @@ export interface ScholarshipInput {
   type: 'PERCENTAGE' | 'FIXED';
   value: number | string | { toString(): string };
   scope: 'ALL_COMPONENTS' | 'COMPONENT';
-  componentLabel?: string | null;
+  componentCode?: string | null;
 }
 
 export interface AppliedScholarship {
@@ -26,7 +27,7 @@ export interface AppliedScholarship {
   title: string;
   type: string;
   scope: string;
-  componentLabel?: string | null;
+  componentCode?: string | null;
   discountAmount: string; // PKR, 2 decimals
 }
 
@@ -49,11 +50,15 @@ export function computeDiscount(
   let discount = 0;
   const applied: AppliedScholarship[] = [];
 
-  // Component amounts indexed by lower-cased label for COMPONENT-scope matches.
+  // Component amounts indexed by BOTH code and lower-cased name so a
+  // component-scoped scholarship matches new (code) and legacy (name)
+  // snapshots.
   const componentPaisa = new Map<string, number>();
   if (Array.isArray(components)) {
     for (const c of components) {
-      componentPaisa.set(c.name.trim().toLowerCase(), amountToPaisa(c.amount));
+      const paisa = amountToPaisa(c.amount);
+      if (c.code) componentPaisa.set(c.code.trim().toLowerCase(), paisa);
+      componentPaisa.set(c.name.trim().toLowerCase(), paisa);
     }
   }
 
@@ -66,9 +71,9 @@ export function computeDiscount(
         cut = amountToPaisa(s.value);
       }
     } else {
-      // COMPONENT scope — apply to the named component only.
-      const label = (s.componentLabel ?? '').trim().toLowerCase();
-      const compAmount = componentPaisa.get(label);
+      // COMPONENT scope — apply to the matching component only.
+      const key = (s.componentCode ?? '').trim().toLowerCase();
+      const compAmount = componentPaisa.get(key);
       if (compAmount === undefined) {
         continue; // component not present on this plan → no effect
       }
@@ -90,7 +95,7 @@ export function computeDiscount(
       title: s.title,
       type: s.type,
       scope: s.scope,
-      componentLabel: s.componentLabel ?? null,
+      componentCode: s.componentCode ?? null,
       discountAmount: (cut / 100).toFixed(2),
     });
   }

@@ -41,8 +41,8 @@ export class GrantScholarshipDto {
 
   @IsOptional()
   @IsString()
-  @MaxLength(150)
-  componentLabel?: string;
+  @MaxLength(50)
+  componentCode?: string;
 
   @IsOptional()
   @IsBoolean()

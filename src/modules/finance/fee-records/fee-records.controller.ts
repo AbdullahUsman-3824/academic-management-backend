@@ -16,7 +16,10 @@ import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { PERMISSIONS } from '../../../common/constants/permissions';
 import type { SafeUser } from '../../../common/types/user';
 import { FeeRecordsService } from './fee-records.service';
-import { AssignFeeDto } from './dto/assign-fee.dto';
+import {
+  AssignSessionDto,
+  AssignmentPreviewDto,
+} from './dto/assign-session.dto';
 import { QueryFeeRecordsDto } from './dto/query-fee-records.dto';
 import { SplitInstallmentsDto } from './dto/split-installments.dto';
 
@@ -25,12 +28,23 @@ import { SplitInstallmentsDto } from './dto/split-installments.dto';
 export class FeeRecordsController {
   constructor(private readonly service: FeeRecordsService) {}
 
-  // Bulk-assign a fee plan to students (finance, admin)
+  // What assigning a session would do, before anything is written
+  @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
+  @Get('assignment-preview')
+  async assignmentPreview(@Query() query: AssignmentPreviewDto) {
+    const data = await this.service.previewSession(query.academicSessionId);
+    return { success: true, data };
+  }
+
+  // Assign the session's fee to EVERY student of EVERY batch at once
   @RequirePermissions(PERMISSIONS.FEE_RECORD_CREATE)
-  @Post('assign')
+  @Post('assign-session')
   @HttpCode(HttpStatus.CREATED)
-  async assign(@Body() dto: AssignFeeDto, @CurrentUser() user: SafeUser) {
-    const data = await this.service.assignBulk(dto, user.id);
+  async assignSession(
+    @Body() dto: AssignSessionDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.assignSession(dto, user.id);
     return { success: true, message: 'Fee assignment completed', data };
   }
 
@@ -39,7 +53,20 @@ export class FeeRecordsController {
   @Get()
   async findAll(@Query() query: QueryFeeRecordsDto) {
     const result = await this.service.findAll(query);
-    return { success: true, data: result.data, meta: result.meta };
+    return {
+      success: true,
+      data: result.data,
+      meta: result.meta,
+      summary: result.summary,
+    };
+  }
+
+  // One student's full fee picture + projection of unassigned semesters
+  @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
+  @Get('students/:studentId/overview')
+  async studentOverview(@Param('studentId', ParseUUIDPipe) studentId: string) {
+    const data = await this.service.studentOverview(studentId);
+    return { success: true, data };
   }
 
   // Get one fee record (finance, admin)

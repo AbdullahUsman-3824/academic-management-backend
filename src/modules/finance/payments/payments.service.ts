@@ -150,7 +150,13 @@ export class PaymentsService {
       const voucher = await tx.feeVoucher.findUnique({
         where: { id: payment.voucherId },
       });
-      if (voucher && voucher.status === VoucherStatus.ISSUED) {
+      if (
+        voucher &&
+        (voucher.status === VoucherStatus.ISSUED ||
+          // A payment recorded while the challan was live can be verified
+          // after the expiry sweep flipped it; settlement still wins.
+          voucher.status === VoucherStatus.EXPIRED)
+      ) {
         const settled = payment.installmentId
           ? installmentFullyPaid
           : recordFullyPaid;
@@ -198,7 +204,12 @@ export class PaymentsService {
         if (!voucher || voucher.studentFeeRecordId !== record.id) {
           throw new BadRequestException('Voucher does not belong to this fee record');
         }
-        if (voucher.status !== VoucherStatus.ISSUED) {
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        if (
+          voucher.status !== VoucherStatus.ISSUED ||
+          voucher.dueDate.getTime() < today.getTime()
+        ) {
           throw new BadRequestException('This challan is not payable');
         }
         effectiveInstallmentId = effectiveInstallmentId ?? voucher.installmentId;
@@ -249,10 +260,15 @@ export class PaymentsService {
           method: dto.method,
           transactionRef: dto.transactionRef,
           bankName: dto.bankName,
+          attachmentUrl: dto.attachmentUrl,
           paidAt: new Date(dto.paidAt),
           receivedById: actorId ?? null,
           receivedByName,
           status: initialStatus,
+          ...(initialStatus === PaymentStatus.VERIFIED && {
+            verifiedById: actorId ?? null,
+            verifiedAt: new Date(),
+          }),
           remarks: dto.remarks,
         },
       });
@@ -280,12 +296,12 @@ export class PaymentsService {
     return this.transition(id, PaymentStatus.PENDING, PaymentStatus.VERIFIED, actorId, 'verify', 1);
   }
 
-  async reject(id: string, actorId?: string): Promise<PaymentRecord> {
-    return this.transition(id, PaymentStatus.PENDING, PaymentStatus.REJECTED, actorId, 'reject', null);
+  async reject(id: string, actorId?: string, reason?: string): Promise<PaymentRecord> {
+    return this.transition(id, PaymentStatus.PENDING, PaymentStatus.REJECTED, actorId, 'reject', null, reason);
   }
 
-  async reverse(id: string, actorId?: string): Promise<PaymentRecord> {
-    return this.transition(id, PaymentStatus.VERIFIED, PaymentStatus.REVERSED, actorId, 'reverse', -1);
+  async reverse(id: string, actorId?: string, reason?: string): Promise<PaymentRecord> {
+    return this.transition(id, PaymentStatus.VERIFIED, PaymentStatus.REVERSED, actorId, 'reverse', -1, reason);
   }
 
   private async transition(
@@ -295,6 +311,7 @@ export class PaymentsService {
     actorId: string | undefined,
     action: string,
     sign: 1 | -1 | null,
+    reason?: string,
   ): Promise<PaymentRecord> {
     return this.prisma.$transaction(async (tx) => {
       const payment = await tx.paymentRecord.findUnique({ where: { id } });
@@ -305,9 +322,25 @@ export class PaymentsService {
         );
       }
 
+      const now = new Date();
+      const auditFields: Prisma.PaymentRecordUncheckedUpdateInput =
+        to === PaymentStatus.VERIFIED
+          ? { verifiedById: actorId ?? null, verifiedAt: now }
+          : to === PaymentStatus.REJECTED
+            ? {
+                rejectedById: actorId ?? null,
+                rejectedAt: now,
+                rejectionReason: reason?.trim() || null,
+              }
+            : {
+                reversedById: actorId ?? null,
+                reversedAt: now,
+                reversalReason: reason?.trim() || null,
+              };
+
       const updated = await tx.paymentRecord.update({
         where: { id },
-        data: { status: to },
+        data: { status: to, ...auditFields },
       });
 
       if (sign) await this.settle(tx, updated, sign);
@@ -319,7 +352,7 @@ export class PaymentsService {
           action,
           actorId,
           amount: payment.amount.toString(),
-          afterJson: { status: to },
+          afterJson: { status: to, ...(reason ? { reason } : {}) },
         }),
       });
 

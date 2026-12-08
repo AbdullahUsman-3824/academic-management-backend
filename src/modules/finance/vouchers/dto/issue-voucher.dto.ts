@@ -10,8 +10,8 @@ import {
 
 /**
  * Issue a challan (fee voucher) for a student fee record — either the whole
- * outstanding balance or a specific installment. The validity window
- * [validFrom, validUntil] controls when the student can see it in their portal.
+ * outstanding balance or a specific installment. `dueDate` is the payment
+ * deadline stored on this challan; once it passes the challan expires.
  */
 export class IssueVoucherDto {
   @IsUUID()
@@ -22,10 +22,7 @@ export class IssueVoucherDto {
   installmentId?: string;
 
   @IsDateString()
-  validFrom!: string;
-
-  @IsDateString()
-  validUntil!: string;
+  dueDate!: string;
 
   @IsOptional()
   @IsNumber()

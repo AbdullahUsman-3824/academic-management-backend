@@ -8,6 +8,8 @@ function buildPrisma(overrides: {
   student?: { id: string } | null;
   records?: unknown[];
   activeVoucher?: unknown;
+  detailVoucher?: unknown;
+  vouchers?: unknown[];
   printVoucher?: unknown;
   payments?: unknown[];
 } = {}) {
@@ -21,8 +23,13 @@ function buildPrisma(overrides: {
       findMany: jest.fn(() => overrides.records ?? []),
     },
     feeVoucher: {
-      findFirst: jest.fn((_arg: { where: unknown }) => overrides.activeVoucher ?? null),
+      findFirst: jest.fn((_arg: { where: unknown }) =>
+        overrides.activeVoucher !== undefined || overrides.detailVoucher !== undefined
+          ? (overrides.activeVoucher ?? overrides.detailVoucher ?? null)
+          : null,
+      ),
       findUnique: jest.fn((_arg: { where: unknown }) => overrides.printVoucher ?? null),
+      findMany: jest.fn((_arg: { where: unknown }) => overrides.vouchers ?? []),
     },
     paymentRecord: {
       findMany: jest.fn(() => overrides.payments ?? []),
@@ -38,11 +45,37 @@ const record = (over: Record<string, unknown> = {}) => ({
   paidAmount: '0.00',
   totalAmount: '50000.00',
   discountAmount: '0.00',
-  dueDate: new Date('2027-01-15'),
   status: 'PENDING',
   componentsSnapshot: [{ name: 'Tuition', amount: 50000 }],
-  batchFeePlan: { name: 'Fall 2026 Sem 1', semester: { number: 1 }, academicSession: { name: 'Fall 2026' } },
+  batchFeePlan: { name: 'Fall 2026 Sem 1' },
+  studentAcademicRecord: {
+    semester: { number: 1 },
+    academicSession: { name: 'Fall 2026' },
+  },
   installments: [],
+  ...over,
+});
+
+const voucherRow = (over: Record<string, unknown> = {}) => ({
+  id: 'v-1',
+  voucherNo: 'LAW-2027-1',
+  type: 'FULL',
+  status: 'ISSUED',
+  amountDue: '25000.00',
+  fineAmount: '0.00',
+  totalAmount: '25000.00',
+  dueDate: new Date(Date.now() + DAY),
+  blocked: false,
+  createdAt: new Date(),
+  reissuedFromId: null,
+  installment: { sequence: 1 },
+  studentFeeRecord: {
+    studentAcademicRecord: {
+      semester: { number: 1 },
+      academicSession: { name: 'Fall 2026' },
+    },
+  },
+  snapshotJson: { voucherNo: 'LAW-2027-1' },
   ...over,
 });
 
@@ -73,39 +106,118 @@ describe('StudentFeesService.getFeeStatus', () => {
 });
 
 describe('StudentFeesService.getActiveVoucher', () => {
-  it('queries only ISSUED challans whose window contains now', async () => {
-    const prisma = buildPrisma({
-      activeVoucher: {
-        id: 'v-1',
-        voucherNo: 'LAW-2027-1',
-        amountDue: '25000.00',
-        fineAmount: '0.00',
-        totalAmount: '25000.00',
-        validFrom: new Date(Date.now() - DAY),
-        validUntil: new Date(Date.now() + DAY),
-        installment: { sequence: 1 },
-        studentFeeRecord: { batchFeePlan: { semester: { number: 1 }, academicSession: { name: 'Fall 2026' } } },
-        snapshotJson: { voucherNo: 'LAW-2027-1' },
-      },
-    });
+  it('returns the latest challan as ACTIVE while its due date is ahead', async () => {
+    const prisma = buildPrisma({ activeVoucher: voucherRow() });
     const svc = new StudentFeesService(prisma);
     const res = await svc.getActiveVoucher('user-1');
 
     expect(res?.voucherNo).toBe('LAW-2027-1');
+    expect(res?.state).toBe('ACTIVE');
+    expect(res?.message).toBeNull();
+    expect(res?.daysLeft).toBeGreaterThan(0);
+    expect(res?.semesterNumber).toBe(1);
+    expect(res?.dueDate).toEqual(expect.any(Date));
+
     const where = prisma.feeVoucher.findFirst.mock.calls[0][0].where as {
-      status: string;
-      validFrom: { lte: Date };
-      validUntil: { gte: Date };
+      status: { in: string[] };
+      blocked: boolean;
+      studentFeeRecord: { studentId: string };
     };
-    expect(where.status).toBe('ISSUED');
-    expect(where.validFrom.lte).toBeInstanceOf(Date);
-    expect(where.validUntil.gte).toBeInstanceOf(Date);
+    expect(where.status.in).toEqual(['ISSUED', 'EXPIRED']);
+    expect(where.blocked).toBe(false);
+    expect(where.studentFeeRecord).toEqual({ studentId: 'stu-1' });
   });
 
-  it('returns null when no challan is in-window', async () => {
+  it('marks an ISSUED challan past its due date as EXPIRED with a message', async () => {
+    const prisma = buildPrisma({
+      activeVoucher: voucherRow({ dueDate: new Date(Date.now() - DAY) }),
+    });
+    const svc = new StudentFeesService(prisma);
+    const res = await svc.getActiveVoucher('user-1');
+
+    expect(res?.state).toBe('EXPIRED');
+    expect(res?.daysLeft).toBe(0);
+    expect(res?.message).toMatch(/expired/i);
+  });
+
+  it('returns a persisted EXPIRED challan so the student can be told to reissue', async () => {
+    const prisma = buildPrisma({
+      activeVoucher: voucherRow({
+        status: 'EXPIRED',
+        dueDate: new Date(Date.now() - 2 * DAY),
+      }),
+    });
+    const svc = new StudentFeesService(prisma);
+    const res = await svc.getActiveVoucher('user-1');
+
+    expect(res?.state).toBe('EXPIRED');
+    expect(res?.message).toMatch(/expired/i);
+  });
+
+  it('returns null when no challan has been issued', async () => {
     const prisma = buildPrisma({ activeVoucher: null });
     const svc = new StudentFeesService(prisma);
     await expect(svc.getActiveVoucher('user-1')).resolves.toBeNull();
+  });
+});
+
+describe('StudentFeesService.listMyVouchers', () => {
+  it('lists every voucher with an effective status and payable flag', async () => {
+    const prisma = buildPrisma({
+      vouchers: [
+        voucherRow({ id: 'v-new' }),
+        voucherRow({
+          id: 'v-old',
+          status: 'ISSUED',
+          dueDate: new Date(Date.now() - 3 * DAY),
+        }),
+        voucherRow({ id: 'v-paid', status: 'PAID' }),
+        voucherRow({ id: 'v-re', status: 'REISSUED' }),
+      ],
+    });
+    const svc = new StudentFeesService(prisma);
+
+    const rows = await svc.listMyVouchers('user-1');
+
+    expect(rows).toHaveLength(4);
+    expect(rows.find((r) => r.id === 'v-new')?.status).toBe('ISSUED');
+    expect(rows.find((r) => r.id === 'v-new')?.payable).toBe(true);
+    const expired = rows.find((r) => r.id === 'v-old');
+    expect(expired?.status).toBe('EXPIRED');
+    expect(expired?.payable).toBe(false);
+    expect(rows.find((r) => r.id === 'v-paid')?.payable).toBe(false);
+    expect(rows.find((r) => r.id === 'v-re')?.payable).toBe(false);
+
+    const where = prisma.feeVoucher.findMany.mock.calls[0][0].where as {
+      studentFeeRecord: { studentId: string };
+    };
+    expect(where.studentFeeRecord).toEqual({ studentId: 'stu-1' });
+  });
+});
+
+describe('StudentFeesService.getMyVoucher', () => {
+  it('returns the student own voucher with its reissue links', async () => {
+    const prisma = buildPrisma({
+      detailVoucher: {
+        ...voucherRow(),
+        reissuedFrom: null,
+        reissuedTo: [{ id: 'v-2', voucherNo: 'LAW-2027-2', status: 'ISSUED' }],
+      },
+    });
+    const svc = new StudentFeesService(prisma);
+
+    const res = await svc.getMyVoucher('user-1', 'v-1');
+
+    expect(res.voucherNo).toBe('LAW-2027-1');
+    expect(res.reissuedTo).toHaveLength(1);
+  });
+
+  it('throws 404 for another student voucher (no existence leak)', async () => {
+    const prisma = buildPrisma({ detailVoucher: null });
+    const svc = new StudentFeesService(prisma);
+    await expect(svc.getMyVoucher('user-1', 'v-x')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 });
 
@@ -117,39 +229,40 @@ describe('StudentFeesService.printMyVoucher', () => {
     batch: 'Fall 2024',
     session: 'Fall 2026',
     semesterNumber: 1,
-    installment: { sequence: 1, dueDate: new Date('2027-01-15').toISOString() },
+    installment: { sequence: 1 },
     components: [{ name: 'Tuition', amount: '25000.00' }],
     amountDue: '25000.00',
     fineAmount: '0.00',
     totalAmount: '25000.00',
-    validFrom: new Date().toISOString(),
-    validUntil: new Date().toISOString(),
+    dueDate: new Date(Date.now() + DAY).toISOString(),
     bank: { name: 'HBL', branch: 'Main', iban: null, channel: null },
   };
 
   const base = {
     id: 'v-1',
-    status: 'ISSUED',
-    validFrom: new Date(Date.now() - DAY),
-    validUntil: new Date(Date.now() + DAY),
+    blocked: false,
     snapshotJson: snapshot,
     studentFeeRecord: { studentId: 'stu-1' },
   };
 
-  it('returns printable HTML for the student own in-window challan', async () => {
+  it('returns printable HTML for the student own challan', async () => {
     const prisma = buildPrisma({ printVoucher: base });
     const svc = new StudentFeesService(prisma);
     const res = await svc.printMyVoucher('user-1', 'v-1');
     expect('html' in res).toBe(true);
   });
 
-  it('blocks printing an expired challan (reissue required)', async () => {
+  it('allows downloading an expired challan for history', async () => {
     const prisma = buildPrisma({
-      printVoucher: { ...base, validUntil: new Date(Date.now() - DAY) },
+      printVoucher: {
+        ...base,
+        status: 'EXPIRED',
+        dueDate: new Date(Date.now() - 10 * DAY),
+      },
     });
     const svc = new StudentFeesService(prisma);
     const res = await svc.printMyVoucher('user-1', 'v-1');
-    expect('error' in res && res.status).toBe(403);
+    expect('html' in res).toBe(true);
   });
 
   it('blocks printing another student challan (no IDOR)', async () => {
@@ -159,5 +272,12 @@ describe('StudentFeesService.printMyVoucher', () => {
     const svc = new StudentFeesService(prisma);
     const res = await svc.printMyVoucher('user-1', 'v-1');
     expect('error' in res && res.status).toBe(404);
+  });
+
+  it('blocks a challan the finance desk stopped', async () => {
+    const prisma = buildPrisma({ printVoucher: { ...base, blocked: true } });
+    const svc = new StudentFeesService(prisma);
+    const res = await svc.printMyVoucher('user-1', 'v-1');
+    expect('error' in res && res.status).toBe(403);
   });
 });

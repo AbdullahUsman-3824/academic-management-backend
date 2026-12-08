@@ -6,7 +6,7 @@ const s = (o: Partial<ScholarshipInput>): ScholarshipInput => ({
   type: o.type ?? 'PERCENTAGE',
   value: o.value ?? 0,
   scope: o.scope ?? 'ALL_COMPONENTS',
-  componentLabel: o.componentLabel ?? null,
+  componentCode: o.componentCode ?? null,
 });
 
 describe('scholarship.util computeDiscount', () => {
@@ -25,13 +25,13 @@ describe('scholarship.util computeDiscount', () => {
 
   it('applies a component-scoped discount only to that component', () => {
     const components = [
-      { name: 'Tuition', amount: 800 },
-      { name: 'Library', amount: 200 },
+      { code: 'tuition', name: 'Tuition', amount: 800 },
+      { code: 'library', name: 'Library', amount: 200 },
     ];
     const r = computeDiscount(
       100000,
       components,
-      [s({ type: 'FIXED', value: 100, scope: 'COMPONENT', componentLabel: 'Library' })],
+      [s({ type: 'FIXED', value: 100, scope: 'COMPONENT', componentCode: 'library' })],
     );
     expect(r.discountPaisa).toBe(10000);
     expect(r.netPaisa).toBe(90000);
@@ -40,8 +40,8 @@ describe('scholarship.util computeDiscount', () => {
   it('ignores a component-scoped scholarship when the component is absent', () => {
     const r = computeDiscount(
       100000,
-      [{ name: 'Tuition', amount: 1000 }],
-      [s({ type: 'FIXED', value: 100, scope: 'COMPONENT', componentLabel: 'Lab' })],
+      [{ code: 'tuition', name: 'Tuition', amount: 1000 }],
+      [s({ type: 'FIXED', value: 100, scope: 'COMPONENT', componentCode: 'lab' })],
     );
     expect(r.discountPaisa).toBe(0);
     expect(r.netPaisa).toBe(100000);
