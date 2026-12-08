@@ -18,6 +18,7 @@ import { LoginDto } from './dto/login.dto';
 import type { SafeUser } from '../../common/types/user';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { PERMISSIONS } from '../../common/constants/permissions';
+import { UpdatePasswordDto } from './dto/update-password.dto';
 
 @Controller('auth')
 export class AuthController {
@@ -68,5 +69,12 @@ export class AuthController {
   @RequirePermissions(PERMISSIONS.AUTH_SELF_READ)
   getMe(@CurrentUser() user: SafeUser) {
     return this.authService.getMe(user);
+  }
+
+  @Post('update-password')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  updatePassword(@CurrentUser() user: SafeUser, @Body() dto: UpdatePasswordDto) {
+    return this.authService.updatePassword(user, dto);
   }
 }

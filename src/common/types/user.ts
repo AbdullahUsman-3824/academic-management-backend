@@ -7,4 +7,5 @@ export interface UserResponse {
   username: string;
   portal: string;
   permissions: string[];
+  mustChangePassword: boolean;
 }

@@ -39,17 +39,34 @@ export class PermissionsGuard implements CanActivate {
       [context.getHandler(), context.getClass()],
     );
 
-    // No permission required → authentication (JwtAuthGuard) is sufficient.
-    if (!required || required.length === 0) {
-      return true;
-    }
-
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const user = request.user;
 
     if (!user) {
+      // Public routes (including login) and auth-only routes without a user
+      // reach the permission guard after the JWT guard. Protected routes are
+      // already rejected by JwtAuthGuard; only permissioned routes need a user
+      // at this stage.
+      if (!required || required.length === 0) return true;
       throw new ForbiddenException('You do not have permission to proceed');
     }
+
+    // Accounts flagged for an initial or reset password must rotate it before
+    // using any portal API. Keep only session recovery and rotation open.
+    const handlerName = context.getHandler().name;
+    if (
+      user.mustChangePassword &&
+      !['updatePassword', 'getMe', 'logout'].includes(handlerName)
+    ) {
+      throw new ForbiddenException({
+        message: 'Change your password before continuing',
+        code: 'PASSWORD_CHANGE_REQUIRED',
+      });
+    }
+
+    // No permission required → authentication is sufficient after the initial
+    // password rotation policy above has been applied.
+    if (!required || required.length === 0) return true;
 
     const role = await this.prisma.role.findUnique({
       where: { id: user.roleId },

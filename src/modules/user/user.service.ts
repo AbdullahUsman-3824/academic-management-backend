@@ -22,7 +22,7 @@ export class UserService {
    * Throws ConflictException if the username is already taken.
    */
   async create(
-    data: CreateUserDto,
+    data: CreateUserDto & { mustChangePassword?: boolean },
     tx?: Prisma.TransactionClient,
   ): Promise<SafeUser> {
     if (data.password.length < 12) {
@@ -79,6 +79,7 @@ export class UserService {
         roleId: true,
         status: true,
         lastLoginAt: true,
+        mustChangePassword: true,
         createdAt: true,
         updatedAt: true,
         student: { select: { status: true } },

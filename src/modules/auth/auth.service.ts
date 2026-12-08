@@ -1,4 +1,5 @@
-import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import * as argon2 from 'argon2';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../database/prisma.service';
 import { User } from '../../generated/prisma/client.js';
@@ -7,6 +8,8 @@ import { RoleService } from '../user/role/role.service';
 import { LoginDto } from './dto/login.dto';
 import { JwtPayload, LoginResult } from '../../common/types/auth';
 import { SafeUser, UserResponse } from '../../common/types/user';
+import { UpdatePasswordDto } from './dto/update-password.dto';
+import { ROLES } from '../../common/constants/roles';
 
 @Injectable()
 export class AuthService {
@@ -75,7 +78,47 @@ export class AuthService {
       username: user.username,
       portal: await this.getPortal(user.roleId),
       permissions: permissions.map((mapping) => mapping.permission.name),
+      mustChangePassword: user.mustChangePassword,
     };
+  }
+
+  async updatePassword(actor: SafeUser, dto: UpdatePasswordDto) {
+    if (dto.targetUserId && dto.targetUserId !== actor.id) {
+      const actorRole = await this.roleService.findById(actor.roleId);
+      if (actorRole.name.toLowerCase() !== ROLES.ADMIN) {
+        throw new ForbiddenException('Only an administrator can reset another user password');
+      }
+      const target = await this.prisma.user.findUnique({
+        where: { id: dto.targetUserId },
+        include: { role: { select: { name: true } } },
+      });
+      if (!target) throw new UnauthorizedException('User not found');
+      if (![ROLES.STUDENT, ROLES.FACULTY, ROLES.FINANCE].includes(target.role.name.toLowerCase() as 'student' | 'faculty' | 'finance')) {
+        throw new BadRequestException('Only student, faculty, and finance passwords can be reset here');
+      }
+      await this.prisma.user.update({ where: { id: target.id }, data: {
+        passwordHash: await argon2.hash(dto.newPassword), mustChangePassword: true,
+      }});
+      return { message: 'Password reset. The user must change it at next login.' };
+    }
+
+    const actorRole = await this.roleService.findById(actor.roleId);
+    const canChangeOwnPassword = [ROLES.STUDENT, ROLES.FACULTY].includes(
+      actorRole.name.toLowerCase() as 'student' | 'faculty',
+    );
+    const canCompleteFinanceReset =
+      actorRole.name.toLowerCase() === ROLES.FINANCE && actor.mustChangePassword;
+    if (!canChangeOwnPassword && !canCompleteFinanceReset) {
+      throw new ForbiddenException('Self-service password change is for students and faculty');
+    }
+    const actorWithHash = await this.userService.findByUsername(actor.username);
+    if (!dto.currentPassword || !actorWithHash || !(await this.userService.verifyPassword(actorWithHash, dto.currentPassword))) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+    await this.prisma.user.update({ where: { id: actor.id }, data: {
+      passwordHash: await argon2.hash(dto.newPassword), mustChangePassword: false,
+    }});
+    return { message: 'Password updated successfully' };
   }
 
   private async getPortal(roleId: string): Promise<string> {

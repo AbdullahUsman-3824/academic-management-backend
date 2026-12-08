@@ -7,6 +7,7 @@ model User {
   roleId       String    @map("role_id") @db.Uuid
   status       String    @default("active")
   lastLoginAt  DateTime? @map("last_login_at")
+  mustChangePassword Boolean @default(false) @map("must_change_password")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime? @map("updated_at")
 

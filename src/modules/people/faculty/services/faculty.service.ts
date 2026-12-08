@@ -86,6 +86,7 @@ export class FacultyService {
           username: normalizedUsername,
           password: dto.password || defaultPassword!,
           roleId: facultyRole.id,
+          mustChangePassword: true,
         },
         tx,
       );

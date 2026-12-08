@@ -17,6 +17,7 @@ import { StudentStatus } from '../enums/student-status.enum';
 import { ROLES } from '../../../../common/constants/roles';
 import {
   CourseEnrollmentStatus,
+  ResultStatus,
   ScholarshipScope,
   ScholarshipStatus,
 } from '../../../../generated/prisma/enums';
@@ -26,6 +27,7 @@ import type {
   PaginatedStudents,
   StudentCourseOption,
   StudentCourseDetails,
+  StudentSemesterResult,
 } from '../types/student.types';
 import {
   Prisma,
@@ -110,6 +112,7 @@ export class StudentsService {
             username: dto.stdRegNumber.toLowerCase(),
             password: defaultPassword,
             roleId: studentRole.id,
+            mustChangePassword: true,
           },
           tx,
         );
@@ -978,6 +981,109 @@ export class StudentsService {
     }));
   }
 
+  // GET /students/me/results
+  // Only finalized course results are exposed; draft results stay internal to
+  // the results office. Grouped per semester, newest session first.
+  async getMyResults(userId: string): Promise<StudentSemesterResult[]> {
+    const student = await this.prisma.student.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+
+    if (!student) {
+      throw new NotFoundException('Student profile not found');
+    }
+
+    const records = await this.prisma.studentAcademicRecord.findMany({
+      where: { studentId: student.id },
+      orderBy: [
+        { academicSession: { startDate: 'desc' } },
+        { semester: { number: 'desc' } },
+      ],
+      select: {
+        semester: { select: { number: true } },
+        academicSession: { select: { name: true } },
+        courseEnrollments: {
+          where: {
+            status: { not: CourseEnrollmentStatus.DROPPED },
+            courseResult: {
+              is: { status: ResultStatus.FINALIZED },
+            },
+          },
+          select: {
+            id: true,
+            courseResult: {
+              select: { result: true, finalizedAt: true },
+            },
+            allocation: {
+              select: {
+                batchCourseAssignment: {
+                  select: {
+                    course: {
+                      select: {
+                        code: true,
+                        name: true,
+                        creditHours: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    return records
+      .filter((record) => record.courseEnrollments.length > 0)
+      .map((record) => {
+        const courses = [...record.courseEnrollments]
+          .sort((left, right) =>
+            left.allocation.batchCourseAssignment.course.code.localeCompare(
+              right.allocation.batchCourseAssignment.course.code,
+            ),
+          )
+          .map((enrollment) => {
+            const course = enrollment.allocation.batchCourseAssignment.course;
+            return {
+              enrollmentId: enrollment.id,
+              courseCode: course.code,
+              courseName: course.name,
+              creditHours: course.creditHours,
+              result: enrollment.courseResult!.result!,
+              finalizedAt: enrollment.courseResult!.finalizedAt,
+            };
+          });
+
+        const passed = courses.filter((c) => c.result === 'PASS').length;
+
+        return {
+          semesterNumber: record.semester.number,
+          sessionName: record.academicSession.name,
+          finalizedAt:
+            courses.reduce<Date | null>(
+              (latest, course) =>
+                course.finalizedAt &&
+                (!latest || course.finalizedAt > latest)
+                  ? course.finalizedAt
+                  : latest,
+              null,
+            ) ?? null,
+          courses,
+          summary: {
+            totalCourses: courses.length,
+            passed,
+            failed: courses.length - passed,
+            creditHours: courses.reduce(
+              (sum, course) => sum + course.creditHours,
+              0,
+            ),
+          },
+        };
+      });
+  }
+
   // GET /students/me/profile
   async getMyProfile(userId: string): Promise<StudentDetail> {
     const student = await this.prisma.student.findUnique({
@@ -1026,6 +1132,7 @@ export class StudentsService {
       guardianRelation: s.guardianRelation,
       guardianPhone: s.guardianPhone,
       guardianCnic: s.guardianCnic,
+      userId: s.user.id,
       username: s.user.username,
       accountStatus: s.user.status,
       lastLoginAt: s.user.lastLoginAt,

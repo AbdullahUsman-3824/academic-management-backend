@@ -159,9 +159,9 @@ export class StudentsController {
   // Get My Results
   @Get('me/results')
   @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
-  async getMyResults(@CurrentUser() _user: SafeUser) {
-    // const data = await this.studentsService.getMyResults(user.id);
-    // return { success: true, data };
+  async getMyResults(@CurrentUser() user: SafeUser) {
+    const data = await this.studentsService.getMyResults(user.id);
+    return { success: true, data };
   }
 
   // Get My Profile

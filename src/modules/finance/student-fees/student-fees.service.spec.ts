@@ -240,19 +240,21 @@ describe('StudentFeesService.printMyVoucher', () => {
 
   const base = {
     id: 'v-1',
+    status: 'ISSUED',
+    dueDate: new Date(Date.now() + DAY),
     blocked: false,
     snapshotJson: snapshot,
     studentFeeRecord: { studentId: 'stu-1' },
   };
 
-  it('returns printable HTML for the student own challan', async () => {
+  it('returns printable HTML for the student own active challan', async () => {
     const prisma = buildPrisma({ printVoucher: base });
     const svc = new StudentFeesService(prisma);
     const res = await svc.printMyVoucher('user-1', 'v-1');
     expect('html' in res).toBe(true);
   });
 
-  it('allows downloading an expired challan for history', async () => {
+  it('refuses an expired challan (status shown only, no download)', async () => {
     const prisma = buildPrisma({
       printVoucher: {
         ...base,
@@ -262,7 +264,27 @@ describe('StudentFeesService.printMyVoucher', () => {
     });
     const svc = new StudentFeesService(prisma);
     const res = await svc.printMyVoucher('user-1', 'v-1');
-    expect('html' in res).toBe(true);
+    expect('error' in res && res.status).toBe(403);
+    expect('error' in res && res.error).toMatch(/expired/i);
+  });
+
+  it('refuses a challan past its due date even if still ISSUED', async () => {
+    const prisma = buildPrisma({
+      printVoucher: { ...base, dueDate: new Date(Date.now() - DAY) },
+    });
+    const svc = new StudentFeesService(prisma);
+    const res = await svc.printMyVoucher('user-1', 'v-1');
+    expect('error' in res && res.status).toBe(403);
+  });
+
+  it('refuses a paid challan', async () => {
+    const prisma = buildPrisma({
+      printVoucher: { ...base, status: 'PAID' },
+    });
+    const svc = new StudentFeesService(prisma);
+    const res = await svc.printMyVoucher('user-1', 'v-1');
+    expect('error' in res && res.status).toBe(403);
+    expect('error' in res && res.error).toMatch(/paid/i);
   });
 
   it('blocks printing another student challan (no IDOR)', async () => {

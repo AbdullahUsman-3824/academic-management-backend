@@ -48,12 +48,15 @@ finance UI until that work is added.
 
 ## Password and deployment configuration
 
-Passwords must contain at least 12 characters. Configure `ADMIN_PASSWORD`,
+Account creation and configured default passwords must contain at least 12 characters. Password changes and admin resets must contain at least 8. Configure `ADMIN_PASSWORD`,
 `DEFAULT_STUDENT_PASSWORD`, and `DEFAULT_FACULTY_PASSWORD` as secret values of
 at least 12 characters. Faculty creation fails if the faculty default is
-missing and no per-user password is supplied. Student accounts currently
-share the configured student default, so deploy a unique value and provide a
-password rotation process for students.
+missing and no per-user password is supplied. New and existing student and
+faculty accounts are required to change their initial/reset password at first
+login. Students and faculty can change a known password from their portal by
+providing the current password. Only an administrator can reset a forgotten
+student, faculty, or finance password; the reset account must rotate it at next
+login.
 
 Set `CORS_ORIGIN` to the comma-separated list of trusted frontend origins.
 Unsafe requests carrying the authentication cookie must include an `Origin`

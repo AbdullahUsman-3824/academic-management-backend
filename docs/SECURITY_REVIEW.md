@@ -21,7 +21,7 @@ Review date: 2026-12-05
   the database.
 - Submitted assessments reject mark writes; assessment row claims serialize
   mark changes against submission.
-- Password minimum of 12 characters at DTO, service, and admin-seed boundaries;
+- Password minimum of 12 characters for account creation/defaults and 8 for password changes/resets;
   removed the weak hard-coded faculty password and seed credential output.
 - User lookups no longer return password hashes. Faculty creation debug output
   that contained personal identifiers was removed.

@@ -433,6 +433,7 @@ export async function populateRealData(prismaInstance: PrismaClient) {
             username,
             passwordHash: hashedPassword,
             roleId: facultyRole.id,
+            mustChangePassword: true,
           },
         });
       }
@@ -555,6 +556,7 @@ export async function populateRealData(prismaInstance: PrismaClient) {
               username,
               passwordHash: hashedPassword,
               roleId: studentRole.id,
+              mustChangePassword: true,
             },
           });
         }

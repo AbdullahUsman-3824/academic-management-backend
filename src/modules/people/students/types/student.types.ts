@@ -39,6 +39,7 @@ export interface StudentDetail extends StudentListItem {
   guardianCnic?: string | null;
 
   // Account information
+  userId: string;
   username: string;
   accountStatus?: string | null;
   lastLoginAt?: Date | string | null;
@@ -81,4 +82,26 @@ export interface StudentCourseOption {
 export interface StudentCourseDetails extends StudentCourseOption {
   creditHours: number;
   facultyName: string | null;
+}
+
+export interface StudentResultCourse {
+  enrollmentId: string;
+  courseCode: string;
+  courseName: string;
+  creditHours: number;
+  result: 'PASS' | 'FAIL';
+  finalizedAt: Date | null;
+}
+
+export interface StudentSemesterResult {
+  semesterNumber: number;
+  sessionName: string;
+  finalizedAt: Date | null;
+  courses: StudentResultCourse[];
+  summary: {
+    totalCourses: number;
+    passed: number;
+    failed: number;
+    creditHours: number;
+  };
 }

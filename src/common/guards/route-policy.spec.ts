@@ -78,6 +78,7 @@ const PUBLIC_ALLOWLIST = new Set([
 const AUTH_ONLY_ALLOWLIST = new Set([
   'AuthController.logout',
   'AuthController.getMe',
+  'AuthController.updatePassword',
 ]);
 
 type Handler = {

@@ -114,7 +114,8 @@ export class StudentFeesService {
   /**
    * GET /finance/me/active-voucher
    * The student's latest challan. Expired challans are still returned (marked
-   * EXPIRED) so the student knows one exists and can open it for history.
+   * EXPIRED) so the student sees one existed, but only ACTIVE ones can be
+   * downloaded.
    */
   async getActiveVoucher(userId: string) {
     const studentId = await this.studentId(userId);
@@ -164,7 +165,7 @@ export class StudentFeesService {
       state: expired ? 'EXPIRED' : 'ACTIVE',
       daysLeft,
       message: expired
-        ? 'This challan has expired. Please contact the Finance office to get a new challan with the late fine.'
+        ? 'This challan has expired and can no longer be downloaded. Please contact the Finance office to get a new challan with the late fine.'
         : null,
       installmentSequence: voucher.installment?.sequence ?? null,
       semesterNumber:
@@ -322,20 +323,22 @@ export class StudentFeesService {
 
   /**
    * GET /finance/me/vouchers/:id/print
-   * Prints the student's own challan. Downloading is history access, not
-   * payment, so it does not depend on the voucher still being ISSUED:
-   * expired, paid and reissued challans stay printable. Only a challan the
-   * finance desk has temporarily stopped is withheld.
+   * Only a live challan (ISSUED, within its due date, not blocked) can be
+   * downloaded. Paid, expired, cancelled and reissued challans show their
+   * status in the list but are withheld here.
    */
   async printMyVoucher(
     userId: string,
     voucherId: string,
   ): Promise<{ html: string } | { error: string; status: number }> {
     const studentId = await this.studentId(userId);
+    const today = this.startOfToday();
     const voucher = await this.prisma.feeVoucher.findUnique({
       where: { id: voucherId },
       select: {
         id: true,
+        status: true,
+        dueDate: true,
         blocked: true,
         snapshotJson: true,
         studentFeeRecord: { select: { studentId: true } },
@@ -344,6 +347,24 @@ export class StudentFeesService {
 
     if (!voucher || voucher.studentFeeRecord.studentId !== studentId) {
       return { error: 'Voucher not found', status: 404 };
+    }
+
+    const status = this.effectiveStatus(voucher, today);
+    if (status === VoucherStatus.EXPIRED) {
+      return {
+        error:
+          'This challan has expired and can no longer be downloaded. Please contact the Finance office for a reissued challan.',
+        status: 403,
+      };
+    }
+    if (status !== VoucherStatus.ISSUED) {
+      return {
+        error:
+          status === VoucherStatus.PAID
+            ? 'This challan has already been paid and cannot be downloaded.'
+            : 'This challan is no longer active and cannot be downloaded.',
+        status: 403,
+      };
     }
     if (voucher.blocked) {
       return {
