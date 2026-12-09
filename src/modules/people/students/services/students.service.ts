@@ -28,6 +28,9 @@ import type {
   StudentCourseOption,
   StudentCourseDetails,
   StudentSemesterResult,
+  StudentAcademicHistory,
+  AcademicHistoryCourse,
+  AcademicHistorySemester,
 } from '../types/student.types';
 import {
   Prisma,
@@ -306,6 +309,114 @@ export class StudentsService {
     }
 
     return this.toDetail(student);
+  }
+
+  // ── Academic history (admin view: every semester, newest first) ───────────
+
+  async getAcademicHistory(id: string): Promise<StudentAcademicHistory> {
+    const student = await this.prisma.student.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        stdRegNumber: true,
+        firstName: true,
+        middleName: true,
+        lastName: true,
+        batch: { select: { name: true } },
+      },
+    });
+
+    if (!student) throw new NotFoundException('Student not found');
+
+    const records = await this.prisma.studentAcademicRecord.findMany({
+      where: { studentId: id },
+      orderBy: [
+        { academicSession: { startDate: 'desc' } },
+        { semester: { number: 'desc' } },
+      ],
+      select: {
+        id: true,
+        status: true,
+        semester: { select: { number: true } },
+        section: { select: { name: true } },
+        academicSession: { select: { name: true } },
+        courseEnrollments: {
+          select: {
+            id: true,
+            status: true,
+            attemptNumber: true,
+            courseResult: {
+              select: { result: true, status: true },
+            },
+            allocation: {
+              select: {
+                batchCourseAssignment: {
+                  select: {
+                    course: {
+                      select: { code: true, name: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const semesters = records.map<AcademicHistorySemester>((record) => {
+      const courses = [...record.courseEnrollments]
+        .sort((left, right) =>
+          left.allocation.batchCourseAssignment.course.code.localeCompare(
+            right.allocation.batchCourseAssignment.course.code,
+          ),
+        )
+        .map<AcademicHistoryCourse>((enrollment) => {
+          const course = enrollment.allocation.batchCourseAssignment.course;
+
+          return {
+            enrollmentId: enrollment.id,
+            courseCode: course.code,
+            courseName: course.name,
+            attemptNumber: enrollment.attemptNumber,
+            enrollmentStatus: enrollment.status,
+            result: enrollment.courseResult?.result ?? null,
+            resultStatus: enrollment.courseResult?.status ?? null,
+          };
+        });
+
+      const countStatus = (status: CourseEnrollmentStatus) =>
+        courses.filter((course) => course.enrollmentStatus === status).length;
+
+      return {
+        academicRecordId: record.id,
+        academicSession: record.academicSession.name,
+        semesterNumber: record.semester.number,
+        section: record.section.name,
+        recordStatus: record.status,
+        courses,
+        summary: {
+          totalCourses: courses.length,
+          completed: countStatus(CourseEnrollmentStatus.COMPLETED),
+          failed: countStatus(CourseEnrollmentStatus.FAILED),
+          reappeared: countStatus(CourseEnrollmentStatus.REAPPEAR),
+          dropped: countStatus(CourseEnrollmentStatus.DROPPED),
+          inProgress: countStatus(CourseEnrollmentStatus.ENROLLED),
+        },
+      };
+    });
+
+    return {
+      student: {
+        id: student.id,
+        stdRegNumber: student.stdRegNumber,
+        fullName: [student.firstName, student.middleName, student.lastName]
+          .filter(Boolean)
+          .join(' '),
+        batchName: student.batch?.name ?? null,
+      },
+      semesters,
+    };
   }
 
   // ── Update profile ────────────────────────────────────────────────────────

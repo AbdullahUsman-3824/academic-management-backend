@@ -1,11 +1,8 @@
 import {
   Injectable,
-  Logger,
   NotFoundException,
   BadRequestException,
   ConflictException,
-  type OnModuleDestroy,
-  type OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma, FeeVoucher } from '../../../generated/prisma/client';
@@ -34,6 +31,7 @@ import {
   type ChallanSnapshot,
 } from './challan.html';
 import { auditEntry } from '../common/audit.util';
+import { VoucherExpiryService } from '../common/voucher-expiry.service';
 
 const RECORD_INCLUDE = {
   student: {
@@ -61,56 +59,17 @@ type RecordWithDetails = Prisma.StudentFeeRecordGetPayload<{
 }>;
 
 @Injectable()
-export class VouchersService implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(VouchersService.name);
-  private expiryTimer: NodeJS.Timeout | null = null;
+export class VouchersService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly expiry: VoucherExpiryService = new VoucherExpiryService(
+      prisma,
+    ),
+  ) {}
 
-  constructor(private readonly prisma: PrismaService) {}
-
-  /** Midnight of the current day — a voucher is overdue once its date is past. */
-  private startOfToday(): Date {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d;
-  }
-
-  /**
-   * A challan stops being payable once its due date has passed. Persist that
-   * transition instead of only deriving it on read, so the student page, the
-   * defaulters list and every status filter agree the moment it happens.
-   */
-  async expireOverdueVouchers(): Promise<number> {
-    const res = await this.prisma.feeVoucher.updateMany({
-      where: {
-        status: VoucherStatus.ISSUED,
-        dueDate: { lt: this.startOfToday() },
-      },
-      data: { status: VoucherStatus.EXPIRED },
-    });
-    if (res.count > 0) {
-      this.logger.log(`Marked ${res.count} challan(s) expired`);
-    }
-    return res.count;
-  }
-
-  private sweepExpired(): void {
-    void this.expireOverdueVouchers().catch((e: unknown) =>
-      this.logger.error(
-        'Challan expiry sweep failed',
-        e instanceof Error ? e.stack : String(e),
-      ),
-    );
-  }
-
-  onModuleInit(): void {
-    this.sweepExpired();
-    this.expiryTimer = setInterval(() => this.sweepExpired(), 60_000);
-    this.expiryTimer.unref?.();
-  }
-
-  onModuleDestroy(): void {
-    if (this.expiryTimer) clearInterval(this.expiryTimer);
-    this.expiryTimer = null;
+  /** Delegates to the shared lazy-expiry helper (also used by student fees). */
+  expireOverdueVouchers(): Promise<number> {
+    return this.expiry.expireOverdueVouchers();
   }
 
   private isUnique(e: unknown): boolean {
@@ -612,17 +571,13 @@ export class VouchersService implements OnModuleInit, OnModuleDestroy {
       this.prisma.feeVoucher.count({ where }),
     ], { timeout: 20_000 });
 
-    // Expiry is derived on read: a challan nobody paid past its due date is
-    // EXPIRED even if the row still says ISSUED, so the desk can reissue it
-    // with the late fine while the student portal shows "contact Finance".
-    const today = this.startOfToday();
+    // Expiry is derived on read as well: a challan nobody paid past its due
+    // date is EXPIRED even if a concurrent sweep has not persisted it yet, so
+    // the desk can reissue it with the late fine.
+    const today = this.expiry.startOfToday();
     const withStatus = data.map((v) => ({
       ...v,
-      effectiveStatus:
-        v.status === VoucherStatus.ISSUED &&
-        v.dueDate.getTime() < today.getTime()
-          ? VoucherStatus.EXPIRED
-          : v.status,
+      effectiveStatus: this.expiry.effectiveStatus(v, today),
     }));
 
     return {
@@ -632,6 +587,8 @@ export class VouchersService implements OnModuleInit, OnModuleDestroy {
   }
 
   async findOne(id: string) {
+    await this.expireOverdueVouchers();
+
     const voucher = await this.prisma.feeVoucher.findUnique({
       where: { id },
       include: {
@@ -648,12 +605,10 @@ export class VouchersService implements OnModuleInit, OnModuleDestroy {
       },
     });
     if (!voucher) throw new NotFoundException('Voucher not found');
-    const effectiveStatus =
-      voucher.status === VoucherStatus.ISSUED &&
-      voucher.dueDate.getTime() < this.startOfToday().getTime()
-        ? VoucherStatus.EXPIRED
-        : voucher.status;
-    return { ...voucher, effectiveStatus };
+    return {
+      ...voucher,
+      effectiveStatus: this.expiry.effectiveStatus(voucher),
+    };
   }
 
   /** Marks the challan as printed and returns printable HTML. */

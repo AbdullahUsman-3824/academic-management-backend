@@ -200,6 +200,21 @@ export class AcademicSessionsService {
   async remove(id: string) {
     await this.findOne(id);
 
+    const [records, allocations] = await Promise.all([
+      this.prisma.studentAcademicRecord.count({
+        where: { academicSessionId: id },
+      }),
+      this.prisma.courseAllocation.count({
+        where: { academicSessionId: id },
+      }),
+    ]);
+
+    if (records > 0 || allocations > 0) {
+      throw new BadRequestException(
+        `Cannot delete this academic session: ${records} academic record(s) and ${allocations} course allocation(s) depend on it.`,
+      );
+    }
+
     return this.prisma.academicSession.delete({
       where: { id },
     });
@@ -212,6 +227,10 @@ export class AcademicSessionsService {
    *  2. Set this session → active
    *  3. Set its academic year → active
    *  4. Promote the next chronological session of the same year from inactive → upcoming
+   *  5. Any previous year with no open sessions left is marked completed
+   *
+   * Session completion is independent of result finalization: results may be
+   * delayed past the end of teaching and finalized later in a completed session.
    */
   async activate(id: string) {
     const session = await this.findOne(id);
@@ -226,8 +245,22 @@ export class AcademicSessionsService {
       );
     }
 
+    if (session.academicYear.status === AcademicYearStatus.COMPLETED) {
+      throw new BadRequestException(
+        `Cannot activate a session in completed academic year "${session.academicYear.name}".`,
+      );
+    }
+
     return this.prisma.$transaction(async (tx) => {
       // 1. Complete any currently active session (across all years)
+      const activeSessions = await tx.academicSession.findMany({
+        where: {
+          status: AcademicSessionStatus.ACTIVE,
+          id: { not: id },
+        },
+        select: { id: true, name: true, academicYearId: true },
+      });
+
       await tx.academicSession.updateMany({
         where: {
           status: AcademicSessionStatus.ACTIVE,
@@ -235,6 +268,12 @@ export class AcademicSessionsService {
         },
         data: { status: AcademicSessionStatus.COMPLETED },
       });
+
+      for (const yearId of new Set(
+        activeSessions.map((active) => active.academicYearId),
+      )) {
+        await this.completeYearIfFinished(tx, yearId);
+      }
 
       // 2. Activate this session
       const activated = await tx.academicSession.update({
@@ -291,7 +330,8 @@ export class AcademicSessionsService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // 1. Complete this session
+      // 1. Complete this session. Pending results/assessments do NOT block
+      // completion — result processing may continue afterwards.
       const completed = await tx.academicSession.update({
         where: { id },
         data: { status: AcademicSessionStatus.COMPLETED },
@@ -314,15 +354,37 @@ export class AcademicSessionsService {
         });
         // Year stays active
       } else {
-        // Both sessions of the year are now completed → mark year completed
-        await tx.academicYear.update({
-          where: { id: session.academicYearId },
-          data: { status: AcademicYearStatus.COMPLETED },
-        });
+        await this.completeYearIfFinished(tx, session.academicYearId);
       }
 
       return completed;
     });
+  }
+
+  /**
+   * Mark a year completed only when none of its sessions is active, upcoming
+   * or inactive (i.e. every session is completed or cancelled).
+   */
+  private async completeYearIfFinished(tx: TxClient, academicYearId: string) {
+    const openSessions = await tx.academicSession.count({
+      where: {
+        academicYearId,
+        status: {
+          in: [
+            AcademicSessionStatus.ACTIVE,
+            AcademicSessionStatus.UPCOMING,
+            AcademicSessionStatus.INACTIVE,
+          ],
+        },
+      },
+    });
+
+    if (openSessions === 0) {
+      await tx.academicYear.update({
+        where: { id: academicYearId },
+        data: { status: AcademicYearStatus.COMPLETED },
+      });
+    }
   }
 
   // Private helpers

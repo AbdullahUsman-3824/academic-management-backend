@@ -60,28 +60,18 @@ export interface BulkResultImportSummary {
 export class ResultsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async generateBulkEntryTemplate(): Promise<BulkEntryTemplateResult> {
-    const activeSession = await this.getActiveSession();
-    const batches = await this.getEligibleBatches();
-
-    const semesterIds = [
-      ...new Set(
-        batches
-          .map((batch) => batch.currentSemesterId)
-          .filter((semesterId): semesterId is string => semesterId !== null),
-      ),
-    ];
+  async generateBulkEntryTemplate(
+    academicSessionId?: string,
+  ): Promise<BulkEntryTemplateResult> {
+    const session = await this.resolveSession(academicSessionId);
 
     const records = await this.prisma.studentAcademicRecord.findMany({
-      where: {
-        academicSessionId: activeSession.id,
-        semesterId: { in: semesterIds },
-      },
+      where: { academicSessionId: session.id },
       select: {
-        semesterId: true,
         student: {
           select: {
             batchId: true,
+            batch: { select: { name: true } },
             stdRegNumber: true,
             firstName: true,
             middleName: true,
@@ -108,17 +98,13 @@ export class ResultsService {
       orderBy: { student: { stdRegNumber: 'asc' } },
     });
 
-    const currentSemesterByBatchId = new Map(
-      batches.map((batch) => [batch.id, batch.currentSemesterId]),
-    );
-    const rowsByBatchId = new Map<string, BulkResultTemplateRow[]>();
+    const sheetsByBatchId = new Map<
+      string,
+      { batchName: string; rows: BulkResultTemplateRow[] }
+    >();
 
     for (const record of records) {
       const { student } = record;
-      // A batch only contributes records for its own current semester.
-      if (currentSemesterByBatchId.get(student.batchId) !== record.semesterId) {
-        continue;
-      }
 
       const studentName = [
         student.firstName,
@@ -133,17 +119,18 @@ export class ResultsService {
           right.allocation.batchCourseAssignment.course.code,
         ),
       );
+      if (enrollments.length === 0) continue;
 
-      let rows = rowsByBatchId.get(student.batchId);
-      if (!rows) {
-        rows = [];
-        rowsByBatchId.set(student.batchId, rows);
+      let bucket = sheetsByBatchId.get(student.batchId);
+      if (!bucket) {
+        bucket = { batchName: student.batch.name, rows: [] };
+        sheetsByBatchId.set(student.batchId, bucket);
       }
 
       for (const enrollment of enrollments) {
         const course = enrollment.allocation.batchCourseAssignment.course;
         const courseResult = enrollment.courseResult;
-        rows.push({
+        bucket.rows.push({
           courseEnrollmentId: enrollment.id,
           registrationNumber: student.stdRegNumber,
           studentName,
@@ -155,16 +142,16 @@ export class ResultsService {
       }
     }
 
-    const sheets: BatchResultSheet[] = batches
-      .map((batch) => ({
-        batchName: batch.name,
-        rows: rowsByBatchId.get(batch.id) ?? [],
+    const sheets: BatchResultSheet[] = [...sheetsByBatchId.values()]
+      .map((bucket) => ({
+        batchName: bucket.batchName,
+        rows: bucket.rows,
       }))
       .filter((sheet) => sheet.rows.length > 0);
 
     if (sheets.length === 0) {
       throw new BadRequestException(
-        `No eligible course enrollments found in the active academic session "${activeSession.name}".`,
+        `No eligible course enrollments found in the "${session.name}" academic session.`,
       );
     }
 
@@ -175,6 +162,7 @@ export class ResultsService {
 
   async importBulkResults(
     file: UploadedExcelFile,
+    academicSessionId?: string,
   ): Promise<BulkResultImportSummary> {
     this.assertValidUpload(file);
 
@@ -189,12 +177,7 @@ export class ResultsService {
       throw new BadRequestException('Excel file is empty');
     }
 
-    const activeSession = await this.getActiveSession();
-    const batches = await this.getEligibleBatches();
-    const eligibleBatchIds = new Set(batches.map((batch) => batch.id));
-    const currentSemesterByBatchId = new Map(
-      batches.map((batch) => [batch.id, batch.currentSemesterId]),
-    );
+    const session = await this.resolveSession(academicSessionId);
 
     const errors: BulkResultImportError[] = [];
     const parsedRows: Array<{
@@ -319,7 +302,6 @@ export class ResultsService {
           select: {
             academicSessionId: true,
             semesterId: true,
-            student: { select: { batchId: true } },
           },
         },
         courseResult: { select: { id: true, status: true, result: true } },
@@ -359,32 +341,12 @@ export class ResultsService {
       }
 
       const record = enrollment.studentAcademicRecord;
-      if (record.academicSessionId !== activeSession.id) {
+      if (record.academicSessionId !== session.id) {
         errors.push({
           sheet: parsed.sheet,
           row: parsed.row,
           courseEnrollmentId: parsed.courseEnrollmentId,
-          errors: ['Enrollment is not in the active academic session'],
-        });
-        continue;
-      }
-
-      const batchId = record.student.batchId;
-      if (!eligibleBatchIds.has(batchId)) {
-        errors.push({
-          sheet: parsed.sheet,
-          row: parsed.row,
-          courseEnrollmentId: parsed.courseEnrollmentId,
-          errors: ['Enrollment does not belong to an eligible batch'],
-        });
-        continue;
-      }
-      if (currentSemesterByBatchId.get(batchId) !== record.semesterId) {
-        errors.push({
-          sheet: parsed.sheet,
-          row: parsed.row,
-          courseEnrollmentId: parsed.courseEnrollmentId,
-          errors: ['Enrollment is not in the batch current semester'],
+          errors: ['Enrollment is not in the selected academic session'],
         });
         continue;
       }
@@ -457,30 +419,19 @@ export class ResultsService {
     return summary;
   }
 
-  async getEligibleBatchesForPreview() {
-    const activeSession = await this.getActiveSession();
-    const batches = await this.prisma.batch.findMany({
-      where: { currentSemesterId: { not: null } },
-      select: { id: true, name: true, currentSemesterId: true },
-      orderBy: { name: 'asc' },
-    });
+  async getEligibleBatchesForPreview(academicSessionId?: string) {
+    const session = await this.resolveSession(academicSessionId);
 
-    const semesterIds = [
-      ...new Set(
-        batches
-          .map((batch) => batch.currentSemesterId)
-          .filter((semesterId): semesterId is string => semesterId !== null),
-      ),
-    ];
     const records = await this.prisma.studentAcademicRecord.findMany({
-      where: {
-        academicSessionId: activeSession.id,
-        semesterId: { in: semesterIds },
-        student: { batchId: { in: batches.map((batch) => batch.id) } },
-      },
+      where: { academicSessionId: session.id },
       select: {
-        semesterId: true,
-        student: { select: { id: true, batchId: true } },
+        student: {
+          select: {
+            id: true,
+            batchId: true,
+            batch: { select: { name: true } },
+          },
+        },
         courseEnrollments: {
           where: { status: { not: CourseEnrollmentStatus.DROPPED } },
           select: {
@@ -490,82 +441,73 @@ export class ResultsService {
       },
     });
 
-    const grouped = new Map<string, typeof records>();
+    type Bucket = {
+      name: string;
+      studentIds: Set<string>;
+      totalEnrollments: number;
+      enteredResults: number;
+      finalizedEnrollments: number;
+    };
+    const byBatch = new Map<string, Bucket>();
+
     for (const record of records) {
-      const batch = batches.find(
-        (item) =>
-          item.id === record.student.batchId &&
-          item.currentSemesterId === record.semesterId,
-      );
-      if (!batch) continue;
-      grouped.set(batch.id, [...(grouped.get(batch.id) ?? []), record]);
-    }
-
-    const eligible = batches.flatMap((batch) => {
-      const batchRecords = grouped.get(batch.id) ?? [];
-      if (batchRecords.length === 0) return [];
-
-      const studentIds = new Set<string>();
-      let totalEnrollments = 0;
-      let enteredResults = 0;
-      for (const record of batchRecords) {
-        studentIds.add(record.student.id);
-        for (const enrollment of record.courseEnrollments) {
-          totalEnrollments++;
-          if (
-            enrollment.courseResult?.status === ResultStatus.DRAFT &&
-            (enrollment.courseResult.result === CourseResult.PASS ||
-              enrollment.courseResult.result === CourseResult.FAIL)
-          ) {
-            enteredResults++;
-          } else if (
-            enrollment.courseResult?.status === ResultStatus.FINALIZED &&
-            (enrollment.courseResult.result === CourseResult.PASS ||
-              enrollment.courseResult.result === CourseResult.FAIL)
-          ) {
-            enteredResults++;
-          }
+      const batchId = record.student.batchId;
+      const bucket = byBatch.get(batchId) ?? {
+        name: record.student.batch.name,
+        studentIds: new Set<string>(),
+        totalEnrollments: 0,
+        enteredResults: 0,
+        finalizedEnrollments: 0,
+      };
+      bucket.studentIds.add(record.student.id);
+      for (const enrollment of record.courseEnrollments) {
+        bucket.totalEnrollments++;
+        const result = enrollment.courseResult;
+        if (
+          result &&
+          (result.status === ResultStatus.DRAFT ||
+            result.status === ResultStatus.FINALIZED) &&
+          (result.result === CourseResult.PASS ||
+            result.result === CourseResult.FAIL)
+        ) {
+          bucket.enteredResults++;
+        }
+        if (result?.status === ResultStatus.FINALIZED) {
+          bucket.finalizedEnrollments++;
         }
       }
-      if (totalEnrollments === 0) return [];
+      byBatch.set(batchId, bucket);
+    }
 
-      const finalizedEnrollments = batchRecords.reduce(
-        (count, record) =>
-          count +
-          record.courseEnrollments.filter(
-            (enrollment) =>
-              enrollment.courseResult?.status === ResultStatus.FINALIZED,
-          ).length,
-        0,
-      );
-      if (finalizedEnrollments === totalEnrollments) return [];
+    const batches = [...byBatch.entries()]
+      .filter(
+        ([, bucket]) =>
+          bucket.totalEnrollments > 0 &&
+          bucket.finalizedEnrollments < bucket.totalEnrollments,
+      )
+      .map(([id, bucket]) => ({
+        id,
+        name: bucket.name,
+        totalStudents: bucket.studentIds.size,
+        totalEnrollments: bucket.totalEnrollments,
+        enteredResults: bucket.enteredResults,
+        pendingResults: bucket.totalEnrollments - bucket.enteredResults,
+      }))
+      .sort((left, right) => left.name.localeCompare(right.name));
 
-      return [
-        {
-          id: batch.id,
-          name: batch.name,
-          totalStudents: studentIds.size,
-          totalEnrollments,
-          enteredResults,
-          pendingResults: totalEnrollments - enteredResults,
-        },
-      ];
-    });
-
-    return { academicSession: activeSession, batches: eligible };
+    return { academicSession: session, batches };
   }
 
-  async previewBatchResults(batchId: string) {
-    const activeSession = await this.getActiveSession();
+  async previewBatchResults(batchId: string, academicSessionId?: string) {
+    const session = await this.resolveSession(academicSessionId);
     const context = await this.getBatchReviewContext(
       batchId,
-      activeSession.id,
+      session.id,
       false,
     );
     const records = await this.prisma.studentAcademicRecord.findMany({
       where: {
-        academicSessionId: activeSession.id,
-        semesterId: context.batch.currentSemesterId,
+        academicSessionId: session.id,
         student: { batchId },
       },
       select: {
@@ -648,7 +590,7 @@ export class ResultsService {
 
     return {
       batch: { id: context.batch.id, name: context.batch.name },
-      academicSession: activeSession,
+      academicSession: session,
       summary: {
         totalStudents: students.length,
         totalEnrollments,
@@ -663,6 +605,7 @@ export class ResultsService {
     batchId: string,
     changes: Array<{ courseEnrollmentId: string; result: CourseResult }>,
     finalizedBy: string,
+    academicSessionId?: string,
   ) {
     const changeIds = changes.map((change) => change.courseEnrollmentId);
     if (new Set(changeIds).size !== changeIds.length) {
@@ -674,7 +617,7 @@ export class ResultsService {
       throw new BadRequestException('Result must be PASS or FAIL');
     }
 
-    const activeSession = await this.getActiveSession();
+    const session = await this.resolveSession(academicSessionId);
 
     return this.prisma.$transaction(
       async (tx) => {
@@ -684,19 +627,13 @@ export class ResultsService {
 
         const batch = await tx.batch.findUnique({
           where: { id: batchId },
-          select: { id: true, name: true, currentSemesterId: true },
+          select: { id: true, name: true },
         });
         if (!batch) throw new NotFoundException('Batch not found');
-        if (!batch.currentSemesterId) {
-          throw new BadRequestException(
-            'Batch is not assigned to a current semester',
-          );
-        }
 
         const records = await tx.studentAcademicRecord.findMany({
           where: {
-            academicSessionId: activeSession.id,
-            semesterId: batch.currentSemesterId,
+            academicSessionId: session.id,
             student: { batchId },
           },
           select: {
@@ -717,7 +654,7 @@ export class ResultsService {
         );
         if (enrollments.length === 0) {
           throw new BadRequestException(
-            'Batch has no eligible course enrollments in the active academic session',
+            'Batch has no eligible course enrollments in the selected academic session',
           );
         }
         if (
@@ -822,7 +759,7 @@ export class ResultsService {
 
         return {
           batchId,
-          academicSessionId: activeSession.id,
+          academicSessionId: session.id,
           totalStudents: new Set(
             records.map((record) => record.student.id),
           ).size,
@@ -976,22 +913,16 @@ export class ResultsService {
     batchId: string,
     academicSessionId: string,
     allowFinalized: boolean,
-  ): Promise<{ batch: { id: string; name: string; currentSemesterId: string } }> {
+  ): Promise<{ batch: { id: string; name: string } }> {
     const batch = await this.prisma.batch.findUnique({
       where: { id: batchId },
-      select: { id: true, name: true, currentSemesterId: true },
+      select: { id: true, name: true },
     });
     if (!batch) throw new NotFoundException('Batch not found');
-    if (!batch.currentSemesterId) {
-      throw new BadRequestException(
-        'Batch is not assigned to a current semester',
-      );
-    }
 
     const records = await this.prisma.studentAcademicRecord.findMany({
       where: {
         academicSessionId,
-        semesterId: batch.currentSemesterId,
         student: { batchId },
       },
       select: {
@@ -1006,7 +937,7 @@ export class ResultsService {
     const enrollments = records.flatMap((record) => record.courseEnrollments);
     if (enrollments.length === 0) {
       throw new BadRequestException(
-        'Batch has no eligible course enrollments in the active academic session',
+        'Batch has no eligible course enrollments in the selected academic session',
       );
     }
     if (!allowFinalized && enrollments.every(
@@ -1018,37 +949,47 @@ export class ResultsService {
       );
     }
 
-    return { batch: batch as { id: string; name: string; currentSemesterId: string } };
+    return { batch };
   }
 
-  private async getActiveSession(): Promise<{ id: string; name: string }> {
-    const activeSession = await this.prisma.academicSession.findFirst({
-      where: { status: AcademicSessionStatus.ACTIVE },
-      orderBy: { startDate: 'desc' },
-      select: { id: true, name: true },
-    });
-    if (!activeSession) {
-      throw new BadRequestException(
-        'No active academic session found. Activate an academic session before generating the bulk results template.',
-      );
-    }
-    return activeSession;
-  }
+  /**
+   * Results are not bound to "the one active session" anymore: result entry
+   * and finalization may continue after a session completes. The caller can
+   * pin a session; otherwise the newest active one is used for continuity with
+   * the existing entry flow.
+   */
+  private async resolveSession(academicSessionId?: string): Promise<{
+    id: string;
+    name: string;
+  }> {
+    const session = academicSessionId
+      ? await this.prisma.academicSession.findUnique({
+          where: { id: academicSessionId },
+          select: { id: true, name: true, status: true },
+        })
+      : await this.prisma.academicSession.findFirst({
+          where: { status: AcademicSessionStatus.ACTIVE },
+          orderBy: { startDate: 'desc' },
+          select: { id: true, name: true, status: true },
+        });
 
-  private async getEligibleBatches(): Promise<
-    Array<{ id: string; name: string; currentSemesterId: string | null }>
-  > {
-    const batches = await this.prisma.batch.findMany({
-      where: { currentSemesterId: { not: null } },
-      select: { id: true, name: true, currentSemesterId: true },
-      orderBy: { name: 'asc' },
-    });
-    if (batches.length === 0) {
+    if (!session) {
       throw new BadRequestException(
-        'No batches with a current semester were found.',
+        academicSessionId
+          ? 'Academic session not found'
+          : 'No active academic session found. Activate an academic session or select a completed one.',
       );
     }
-    return batches;
+    if (
+      session.status !== AcademicSessionStatus.ACTIVE &&
+      session.status !== AcademicSessionStatus.COMPLETED
+    ) {
+      throw new BadRequestException(
+        `Results can only be managed for active or completed sessions. "${session.name}" is ${session.status}.`,
+      );
+    }
+
+    return { id: session.id, name: session.name };
   }
 
   private assertValidUpload(file: UploadedExcelFile): void {

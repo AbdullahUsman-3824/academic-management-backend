@@ -209,7 +209,7 @@ export class AllocationsService {
         currentSemesterId: true,
         currentSemester: { select: { number: true } },
         sections: {
-          select: { id: true, name: true },
+          select: { id: true, name: true, isActive: true },
           orderBy: { name: 'asc' },
         },
       },
@@ -273,10 +273,17 @@ export class AllocationsService {
       where: { id: sectionId },
       select: {
         id: true,
+        name: true,
+        isActive: true,
         batch: { select: { id: true, currentSemesterId: true } },
       },
     });
     if (!section) throw new NotFoundException('Section not found');
+    if (!section.isActive) {
+      throw new BadRequestException(
+        `Section '${section.name}' is deactivated and cannot receive allocations.`,
+      );
+    }
     if (!section.batch.currentSemesterId) {
       throw new BadRequestException('Batch has no current semester set');
     }
@@ -390,6 +397,7 @@ export class AllocationsService {
       section: {
         id: string;
         name: string;
+        isActive: boolean;
         batch: {
           id: string;
           name: string;
@@ -431,6 +439,11 @@ export class AllocationsService {
     if (context.section.batch.status !== BatchStatus.ACTIVE) {
       throw new BadRequestException(
         `Batch ${context.section.batch.name} is not active.`,
+      );
+    }
+    if (!context.section.isActive) {
+      throw new BadRequestException(
+        `Section ${context.section.name} is deactivated and cannot receive new course allocations.`,
       );
     }
     if (
@@ -579,6 +592,7 @@ export class AllocationsService {
         select: {
           id: true,
           name: true,
+          isActive: true,
           batch: {
             select: {
               id: true,
@@ -624,6 +638,7 @@ export class AllocationsService {
           select: {
             id: true,
             name: true,
+            isActive: true,
             batch: {
               select: {
                 id: true,

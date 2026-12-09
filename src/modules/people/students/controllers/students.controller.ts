@@ -183,6 +183,17 @@ export class StudentsController {
     };
   }
 
+  // Get Student Academic History (all semesters)
+  @Get(':id/academic-history')
+  @RequirePermissions(
+    PERMISSIONS.STUDENT_READ,
+    PERMISSIONS.STUDENT_ACADEMIC_RECORD_READ,
+  )
+  async getAcademicHistory(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.studentsService.getAcademicHistory(id);
+    return { success: true, data };
+  }
+
   // Get Student Course Enrollments
   @Get(':studentId/course-enrollments')
   @RequirePermissions(PERMISSIONS.STUDENT_READ, PERMISSIONS.COURSE_ENROLLMENT_READ)

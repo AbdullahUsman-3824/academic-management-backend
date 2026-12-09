@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { VoucherStatus } from '../../../generated/prisma/enums';
 import { amountToPaisa, paisaToAmount } from '../common/money.util';
+import { VoucherExpiryService } from '../common/voucher-expiry.service';
 import { renderChallanHtml, type ChallanSnapshot } from '../vouchers/challan.html';
 
 /**
@@ -11,23 +12,12 @@ import { renderChallanHtml, type ChallanSnapshot } from '../vouchers/challan.htm
  */
 @Injectable()
 export class StudentFeesService {
-  constructor(private readonly prisma: PrismaService) {}
-
-  private startOfToday(): Date {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d;
-  }
-
-  private effectiveStatus(
-    v: { status: VoucherStatus; dueDate: Date },
-    today: Date,
-  ): VoucherStatus {
-    return v.status === VoucherStatus.ISSUED &&
-      v.dueDate.getTime() < today.getTime()
-      ? VoucherStatus.EXPIRED
-      : v.status;
-  }
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly expiry: VoucherExpiryService = new VoucherExpiryService(
+      prisma,
+    ),
+  ) {}
 
   /** Resolve the current user's student row id (throws 404 if none). */
   private async studentId(userId: string): Promise<string> {
@@ -119,8 +109,9 @@ export class StudentFeesService {
    */
   async getActiveVoucher(userId: string) {
     const studentId = await this.studentId(userId);
+    await this.expiry.expireOverdueVouchers();
     const now = new Date();
-    const today = this.startOfToday();
+    const today = this.expiry.startOfToday();
 
     const voucher = await this.prisma.feeVoucher.findFirst({
       where: {
@@ -148,7 +139,7 @@ export class StudentFeesService {
 
     if (!voucher) return null;
 
-    const status = this.effectiveStatus(voucher, today);
+    const status = this.expiry.effectiveStatus(voucher, today);
     const expired = status === VoucherStatus.EXPIRED;
     const daysLeft = Math.max(
       0,
@@ -185,7 +176,8 @@ export class StudentFeesService {
    */
   async listMyVouchers(userId: string) {
     const studentId = await this.studentId(userId);
-    const today = this.startOfToday();
+    await this.expiry.expireOverdueVouchers();
+    const today = this.expiry.startOfToday();
 
     const vouchers = await this.prisma.feeVoucher.findMany({
       where: { studentFeeRecord: { studentId } },
@@ -206,7 +198,7 @@ export class StudentFeesService {
     });
 
     return vouchers.map((v) => {
-      const status = this.effectiveStatus(v, today);
+      const status = this.expiry.effectiveStatus(v, today);
       return {
         id: v.id,
         voucherNo: v.voucherNo,
@@ -236,7 +228,8 @@ export class StudentFeesService {
    */
   async getMyVoucher(userId: string, voucherId: string) {
     const studentId = await this.studentId(userId);
-    const today = this.startOfToday();
+    await this.expiry.expireOverdueVouchers();
+    const today = this.expiry.startOfToday();
 
     const voucher = await this.prisma.feeVoucher.findFirst({
       where: { id: voucherId, studentFeeRecord: { studentId } },
@@ -261,7 +254,7 @@ export class StudentFeesService {
     });
     if (!voucher) throw new NotFoundException('Voucher not found');
 
-    const status = this.effectiveStatus(voucher, today);
+    const status = this.expiry.effectiveStatus(voucher, today);
     return {
       id: voucher.id,
       voucherNo: voucher.voucherNo,
@@ -332,7 +325,8 @@ export class StudentFeesService {
     voucherId: string,
   ): Promise<{ html: string } | { error: string; status: number }> {
     const studentId = await this.studentId(userId);
-    const today = this.startOfToday();
+    await this.expiry.expireOverdueVouchers();
+    const today = this.expiry.startOfToday();
     const voucher = await this.prisma.feeVoucher.findUnique({
       where: { id: voucherId },
       select: {
@@ -349,7 +343,7 @@ export class StudentFeesService {
       return { error: 'Voucher not found', status: 404 };
     }
 
-    const status = this.effectiveStatus(voucher, today);
+    const status = this.expiry.effectiveStatus(voucher, today);
     if (status === VoucherStatus.EXPIRED) {
       return {
         error:

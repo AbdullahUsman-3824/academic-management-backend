@@ -30,6 +30,7 @@ function buildPrisma(overrides: {
       ),
       findUnique: jest.fn((_arg: { where: unknown }) => overrides.printVoucher ?? null),
       findMany: jest.fn((_arg: { where: unknown }) => overrides.vouchers ?? []),
+      updateMany: jest.fn(() => ({ count: 0 })),
     },
     paymentRecord: {
       findMany: jest.fn(() => overrides.payments ?? []),
@@ -106,6 +107,18 @@ describe('StudentFeesService.getFeeStatus', () => {
 });
 
 describe('StudentFeesService.getActiveVoucher', () => {
+  it('persists overdue challans before reading (lazy expiry, no scheduler)', async () => {
+    const prisma = buildPrisma({ activeVoucher: voucherRow() });
+    const svc = new StudentFeesService(prisma);
+
+    await svc.getActiveVoucher('user-1');
+
+    expect(prisma.feeVoucher.updateMany).toHaveBeenCalledWith({
+      where: { status: 'ISSUED', dueDate: { lt: expect.any(Date) } },
+      data: { status: 'EXPIRED' },
+    });
+  });
+
   it('returns the latest challan as ACTIVE while its due date is ahead', async () => {
     const prisma = buildPrisma({ activeVoucher: voucherRow() });
     const svc = new StudentFeesService(prisma);

@@ -27,6 +27,14 @@ class ExcludedGroupDto {
   @IsInt() toSemester!: number;
 }
 
+class SectionAssignmentDto {
+  @IsUUID()
+  studentId!: string;
+
+  @IsUUID()
+  targetSectionId!: string;
+}
+
 export class ImplementProgressionDto {
   @IsUUID()
   academicSessionId!: string;
@@ -48,4 +56,14 @@ export class ImplementProgressionDto {
   @ValidateNested({ each: true })
   @Type(() => ExcludedGroupDto)
   excludedGroups?: ExcludedGroupDto[];
+
+  /**
+   * Admin-assigned target section per student. Students without an entry keep
+   * the section of their latest academic record.
+   */
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => SectionAssignmentDto)
+  sectionAssignments?: SectionAssignmentDto[];
 }

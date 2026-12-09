@@ -151,4 +151,106 @@ describe('StudentsService', () => {
       NotFoundException,
     );
   });
+
+  it('builds academic history from every semester with results and statuses', async () => {
+    const { service, prisma } = buildService({
+      student: {
+        id: 'student-1',
+        stdRegNumber: '2024-CS-001',
+        firstName: 'Alex',
+        middleName: null,
+        lastName: 'Student',
+        batch: { name: 'CS 2024' },
+      },
+      academicRecords: [
+        {
+          id: 'rec-2',
+          status: 'ENROLLED',
+          semester: { number: 2 },
+          section: { name: 'B' },
+          academicSession: { name: 'Spring 2026' },
+          courseEnrollments: [
+            {
+              id: 'enr-2',
+              status: 'COMPLETED',
+              attemptNumber: 1,
+              courseResult: { result: 'PASS', status: 'FINALIZED' },
+              allocation: {
+                batchCourseAssignment: {
+                  course: { code: 'CS-202', name: 'Data Structures' },
+                },
+              },
+            },
+            {
+              id: 'enr-1',
+              status: 'DROPPED',
+              attemptNumber: 1,
+              courseResult: null,
+              allocation: {
+                batchCourseAssignment: {
+                  course: { code: 'CS-201', name: 'OOP' },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const res = await service.getAcademicHistory('student-1');
+
+    expect(res.student).toEqual({
+      id: 'student-1',
+      stdRegNumber: '2024-CS-001',
+      fullName: 'Alex Student',
+      batchName: 'CS 2024',
+    });
+    expect(prisma.studentAcademicRecord.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { studentId: 'student-1' } }),
+    );
+    // No enrollment filter: history keeps enrolled, dropped, failed and reappear.
+    const arg = prisma.studentAcademicRecord.findMany.mock.calls[0][0] as {
+      select: { courseEnrollments: { where?: unknown } };
+    };
+    expect(arg.select.courseEnrollments.where).toBeUndefined();
+
+    expect(res.semesters).toHaveLength(1);
+    const [semester] = res.semesters;
+    expect(semester.semesterNumber).toBe(2);
+    expect(semester.section).toBe('B');
+    expect(semester.academicSession).toBe('Spring 2026');
+    expect(semester.courses.map((course) => course.courseCode)).toEqual([
+      'CS-201',
+      'CS-202',
+    ]);
+
+    const [dropped, completed] = semester.courses;
+    expect(dropped).toEqual({
+      enrollmentId: 'enr-1',
+      courseCode: 'CS-201',
+      courseName: 'OOP',
+      attemptNumber: 1,
+      enrollmentStatus: 'DROPPED',
+      result: null,
+      resultStatus: null,
+    });
+    expect(completed.result).toBe('PASS');
+    expect(completed.resultStatus).toBe('FINALIZED');
+
+    expect(semester.summary).toEqual({
+      totalCourses: 2,
+      completed: 1,
+      failed: 0,
+      reappeared: 0,
+      dropped: 1,
+      inProgress: 0,
+    });
+  });
+
+  it('throws for academic history when the student does not exist', async () => {
+    const { service } = buildService({ student: null });
+    await expect(
+      service.getAcademicHistory('missing-student'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
 });

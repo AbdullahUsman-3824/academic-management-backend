@@ -30,9 +30,13 @@ export class ResultsController {
   // Download Bulk Result Entry Workbook (all batches, with existing results)
   @Get('bulk-entry')
   @RequirePermissions(PERMISSIONS.RESULT_READ)
-  async downloadBulkEntryTemplate(@Res() res: Response) {
+  async downloadBulkEntryTemplate(
+    @Query('academicSessionId', new ParseUUIDPipe({ optional: true }))
+    academicSessionId: string | undefined,
+    @Res() res: Response,
+  ) {
     const { buffer, fileName } =
-      await this.resultsService.generateBulkEntryTemplate();
+      await this.resultsService.generateBulkEntryTemplate(academicSessionId);
 
     res.set({
       'Content-Type':
@@ -52,8 +56,15 @@ export class ResultsController {
       limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB
     }),
   )
-  async importBulkResults(@UploadedFile() file: UploadedExcelFile) {
-    const data = await this.resultsService.importBulkResults(file);
+  async importBulkResults(
+    @UploadedFile() file: UploadedExcelFile,
+    @Query('academicSessionId', new ParseUUIDPipe({ optional: true }))
+    academicSessionId: string | undefined,
+  ) {
+    const data = await this.resultsService.importBulkResults(
+      file,
+      academicSessionId,
+    );
     return {
       success: true,
       message: 'Bulk results imported',
@@ -63,8 +74,12 @@ export class ResultsController {
 
   @Get('eligible-batches')
   @RequirePermissions(PERMISSIONS.RESULT_READ)
-  async getEligibleBatches() {
-    const data = await this.resultsService.getEligibleBatchesForPreview();
+  async getEligibleBatches(
+    @Query('academicSessionId', new ParseUUIDPipe({ optional: true }))
+    academicSessionId: string | undefined,
+  ) {
+    const data =
+      await this.resultsService.getEligibleBatchesForPreview(academicSessionId);
     return { success: true, data };
   }
 
@@ -72,8 +87,13 @@ export class ResultsController {
   @RequirePermissions(PERMISSIONS.RESULT_READ)
   async previewBatchResults(
     @Param('batchId', ParseUUIDPipe) batchId: string,
+    @Query('academicSessionId', new ParseUUIDPipe({ optional: true }))
+    academicSessionId: string | undefined,
   ) {
-    const data = await this.resultsService.previewBatchResults(batchId);
+    const data = await this.resultsService.previewBatchResults(
+      batchId,
+      academicSessionId,
+    );
     return { success: true, data };
   }
 
@@ -83,11 +103,14 @@ export class ResultsController {
     @Param('batchId', ParseUUIDPipe) batchId: string,
     @Body() dto: FinalizeBatchResultsDto,
     @CurrentUser() user: SafeUser,
+    @Query('academicSessionId', new ParseUUIDPipe({ optional: true }))
+    academicSessionId: string | undefined,
   ) {
     const data = await this.resultsService.finalizeBatchResults(
       batchId,
       dto.changes ?? [],
       user.id,
+      academicSessionId,
     );
     return {
       success: true,

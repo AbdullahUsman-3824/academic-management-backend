@@ -144,6 +144,32 @@ export class EnrollmentsService {
     dto: SyncEnrollmentsDto,
   ): Promise<EnrollmentSyncSummaryDto> {
     return this.prisma.$transaction(async (tx) => {
+      const [section, session] = await Promise.all([
+        tx.section.findUnique({
+          where: { id: dto.sectionId },
+          select: { id: true, name: true, isActive: true },
+        }),
+        tx.academicSession.findUnique({
+          where: { id: dto.academicSessionId },
+          select: { id: true, name: true, status: true },
+        }),
+      ]);
+      if (!section) throw new NotFoundException('Section not found');
+      if (!section.isActive) {
+        throw new BadRequestException(
+          `Section '${section.name}' is deactivated and cannot receive enrollments.`,
+        );
+      }
+      if (!session) throw new NotFoundException('Academic session not found');
+      if (
+        session.status === AcademicSessionStatus.COMPLETED ||
+        session.status === AcademicSessionStatus.CANCELLED
+      ) {
+        throw new BadRequestException(
+          `Cannot synchronize enrollments for a ${session.status.toLowerCase()} academic session.`,
+        );
+      }
+
       const [records, allocations] = await Promise.all([
         tx.studentAcademicRecord.findMany({
           where: {
@@ -556,6 +582,8 @@ export class EnrollmentsService {
             academicSessionId: true,
             sectionId: true,
             status: true,
+            section: { select: { isActive: true } },
+            academicSession: { select: { status: true } },
             batchCourseAssignment: {
               select: {
                 semesterId: true,
@@ -597,6 +625,20 @@ export class EnrollmentsService {
         if (allocation.status !== CourseAllocationStatus.ACTIVE) {
           throw new BadRequestException(
             `Course allocation ${allocation.id} is not active`,
+          );
+        }
+        if (!allocation.section.isActive) {
+          throw new BadRequestException(
+            `Course allocation ${allocation.id} belongs to a deactivated section`,
+          );
+        }
+        if (
+          allocation.academicSession.status ===
+            AcademicSessionStatus.COMPLETED ||
+          allocation.academicSession.status === AcademicSessionStatus.CANCELLED
+        ) {
+          throw new BadRequestException(
+            `Course allocation ${allocation.id} belongs to a ${allocation.academicSession.status.toLowerCase()} academic session`,
           );
         }
         for (const record of orderedRecords) {
@@ -962,6 +1004,8 @@ export class EnrollmentsService {
         status: true,
         sectionId: true,
         academicSessionId: true,
+        section: { select: { isActive: true } },
+        academicSession: { select: { status: true } },
         batchCourseAssignment: {
           select: { courseId: true, semesterId: true },
         },
@@ -972,6 +1016,19 @@ export class EnrollmentsService {
     }
     if (allocation.status !== CourseAllocationStatus.ACTIVE) {
       throw new BadRequestException('Selected allocation is not active');
+    }
+    if (!allocation.section.isActive) {
+      throw new BadRequestException(
+        'The section for this allocation is deactivated and cannot accept enrollments',
+      );
+    }
+    if (
+      allocation.academicSession.status === AcademicSessionStatus.COMPLETED ||
+      allocation.academicSession.status === AcademicSessionStatus.CANCELLED
+    ) {
+      throw new BadRequestException(
+        `Cannot enroll into a ${allocation.academicSession.status.toLowerCase()} academic session`,
+      );
     }
     if (allocation.batchCourseAssignment.courseId !== dto.courseId) {
       throw new BadRequestException(

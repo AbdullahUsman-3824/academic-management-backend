@@ -7,16 +7,31 @@ import {
   ArrayUnique,
   MaxLength,
 } from 'class-validator';
-import { PartialType } from '@nestjs/mapped-types';
 
 export class CreateSectionDto {
   @IsString()
   @IsOptional()
   @MaxLength(10)
   name?: string;
+
+  // Optional: seed the new section with the ACTIVE allocations of an existing
+  // section in the same batch. No enrollments/assessments/marks are copied.
+  @IsOptional()
+  @IsUUID()
+  copyAllocationsFromSectionId?: string;
+
+  // Session to copy allocations from. Defaults to the active session.
+  @IsOptional()
+  @IsUUID()
+  academicSessionId?: string;
 }
 
-export class UpdateSectionDto extends PartialType(CreateSectionDto) {}
+export class UpdateSectionDto {
+  @IsString()
+  @IsOptional()
+  @MaxLength(10)
+  name?: string;
+}
 
 export class MoveStudentsSectionDto {
   @IsArray()
@@ -25,7 +40,16 @@ export class MoveStudentsSectionDto {
   @IsUUID('4', { each: true })
   studentIds!: string[];
 
+  @IsUUID()
+  targetSectionId!: string;
+
+  // Defaults to the active session.
   @IsOptional()
   @IsUUID()
-  targetSectionId!: string | null;
+  academicSessionId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }

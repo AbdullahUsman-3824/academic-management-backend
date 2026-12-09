@@ -14,6 +14,8 @@ import { StudentAcademicRecordService } from './services/student-academic-record
 import { SemesterService } from './services/semester.service';
 import { DatabaseModule } from '../../database/database.module';
 import { SectionController } from './controllers/batch-sections.controller';
+import { AdminDashboardController } from './controllers/admin-dashboard.controller';
+import { AdminDashboardService } from './services/admin-dashboard.service';
 import { EnrollmentsModule } from '../courses-management/enrollments/enrollments.module';
 
 @Module({
@@ -25,6 +27,7 @@ import { EnrollmentsModule } from '../courses-management/enrollments/enrollments
     AcademicBatchController,
     AcademicProgressionController,
     SectionController,
+    AdminDashboardController,
   ],
   providers: [
     AcademicService,
@@ -35,6 +38,7 @@ import { EnrollmentsModule } from '../courses-management/enrollments/enrollments
     SectionService,
     StudentAcademicRecordService,
     SemesterService,
+    AdminDashboardService,
   ],
   exports: [
     AcademicService,
@@ -45,6 +49,7 @@ import { EnrollmentsModule } from '../courses-management/enrollments/enrollments
     SectionService,
     StudentAcademicRecordService,
     SemesterService,
+    AdminDashboardService,
   ],
 })
 export class AcademicModule {}

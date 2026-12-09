@@ -85,10 +85,15 @@ export class StudentAcademicRecordService {
     } else {
       const session = await client.academicSession.findUnique({
         where: { id: academicSessionId },
-        select: { id: true },
+        select: { id: true, name: true, status: true },
       });
       if (!session) {
         throw new NotFoundException('Academic session not found');
+      }
+      if (session.status !== AcademicSessionStatus.ACTIVE) {
+        throw new BadRequestException(
+          `Cannot enroll a student into session "${session.name}" because it is ${session.status}. Only the active session can accept new academic records.`,
+        );
       }
     }
 

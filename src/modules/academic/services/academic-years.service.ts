@@ -141,6 +141,17 @@ export class AcademicYearsService {
   async remove(id: string) {
     await this.findOne(id);
 
+    const [sessions, batches] = await Promise.all([
+      this.prisma.academicSession.count({ where: { academicYearId: id } }),
+      this.prisma.batch.count({ where: { entryYearId: id } }),
+    ]);
+
+    if (sessions > 0 || batches > 0) {
+      throw new BadRequestException(
+        `Cannot delete this academic year: ${sessions} session(s) and ${batches} batch(es) depend on it.`,
+      );
+    }
+
     return this.prisma.academicYear.delete({
       where: { id },
     });

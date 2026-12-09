@@ -93,12 +93,15 @@ model Section {
   batchId   String    @map("batch_id") @db.Uuid
   name      String
   isDefault Boolean   @default(false) @map("is_default")
+  isActive  Boolean   @default(true) @map("is_active")
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime? @updatedAt @map("updated_at")
 
-  batch           Batch                   @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  batch           Batch                           @relation(fields: [batchId], references: [id], onDelete: Cascade)
   allocations     CourseAllocation[]
   academicRecords StudentAcademicRecord[]
+  transfersFrom   StudentSectionTransferHistory[] @relation("SectionTransferFrom")
+  transfersTo     StudentSectionTransferHistory[] @relation("SectionTransferTo")
 
   @@unique([batchId, name])
   @@map("sections")
@@ -155,8 +158,30 @@ model StudentAcademicRecord {
   section           Section            @relation(fields: [sectionId], references: [id])
   semester          Semester           @relation(fields: [semesterId], references: [id])
   courseEnrollments CourseEnrollment[]
-  feeRecords        StudentFeeRecord[] @relation("StudentFeeRecordAcademicRecord")
+  feeRecords        StudentFeeRecord[]            @relation("StudentFeeRecordAcademicRecord")
+  sectionTransfers  StudentSectionTransferHistory[]
 
   @@unique([studentId, academicSessionId])
   @@map("student_academic_records")
+}
+
+// Immutable audit trail for section changes within an academic record.
+// Rows are never updated or cascade-deleted with the sections they reference.
+model StudentSectionTransferHistory {
+  id                      String    @id @default(uuid()) @db.Uuid
+  studentAcademicRecordId String    @map("student_academic_record_id") @db.Uuid
+  previousSectionId       String    @map("previous_section_id") @db.Uuid
+  newSectionId            String    @map("new_section_id") @db.Uuid
+  reason                  String?   @db.VarChar(500)
+  transferredById         String?   @map("transferred_by_id") @db.Uuid
+  transferredAt           DateTime  @default(now()) @map("transferred_at")
+
+  studentAcademicRecord StudentAcademicRecord @relation(fields: [studentAcademicRecordId], references: [id])
+  previousSection       Section               @relation("SectionTransferFrom", fields: [previousSectionId], references: [id])
+  newSection            Section               @relation("SectionTransferTo", fields: [newSectionId], references: [id])
+  transferredBy         User?                 @relation("SectionTransferActor", fields: [transferredById], references: [id])
+
+  @@index([studentAcademicRecordId, transferredAt])
+  @@index([newSectionId])
+  @@map("student_section_transfer_history")
 }

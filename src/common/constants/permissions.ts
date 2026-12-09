@@ -138,12 +138,6 @@ export const PERMISSIONS = {
   STUDENT_COURSE_RESULT_DELETE: 'student_course_result:delete',
   STUDENT_COURSE_RESULT_FINALIZE: 'student_course_result:finalize',
 
-  // Grade Scales
-  GRADE_SCALE_CREATE: 'grade_scale:create',
-  GRADE_SCALE_READ: 'grade_scale:read',
-  GRADE_SCALE_UPDATE: 'grade_scale:update',
-  GRADE_SCALE_DELETE: 'grade_scale:delete',
-
   // =====================================================
   // Finance / Fee Management
   // =====================================================
