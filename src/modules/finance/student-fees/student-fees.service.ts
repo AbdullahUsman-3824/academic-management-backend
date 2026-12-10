@@ -3,7 +3,12 @@ import { PrismaService } from '../../../database/prisma.service';
 import { VoucherStatus } from '../../../generated/prisma/enums';
 import { amountToPaisa, paisaToAmount } from '../common/money.util';
 import { VoucherExpiryService } from '../common/voucher-expiry.service';
-import { renderChallanHtml, type ChallanSnapshot } from '../vouchers/challan.html';
+import {
+  renderChallanHtml,
+  type ChallanSnapshot,
+  type ChallanInstitutionSettings,
+} from '../vouchers/challan.html';
+import { loadInstitutionConfig } from '../../system-settings/institution-config.util';
 
 /**
  * Student self-service for fees. Mounted under `/finance/me` and guarded by
@@ -27,6 +32,10 @@ export class StudentFeesService {
     });
     if (!student) throw new NotFoundException('Student profile not found');
     return student.id;
+  }
+
+  private async institutionSettings(): Promise<ChallanInstitutionSettings> {
+    return await loadInstitutionConfig(this.prisma) as ChallanInstitutionSettings;
   }
 
   /**
@@ -111,7 +120,7 @@ export class StudentFeesService {
     const studentId = await this.studentId(userId);
     await this.expiry.expireOverdueVouchers();
     const now = new Date();
-    const today = this.expiry.startOfToday();
+    const today = await this.expiry.startOfToday();
 
     const voucher = await this.prisma.feeVoucher.findFirst({
       where: {
@@ -177,7 +186,7 @@ export class StudentFeesService {
   async listMyVouchers(userId: string) {
     const studentId = await this.studentId(userId);
     await this.expiry.expireOverdueVouchers();
-    const today = this.expiry.startOfToday();
+    const today = await this.expiry.startOfToday();
 
     const vouchers = await this.prisma.feeVoucher.findMany({
       where: { studentFeeRecord: { studentId } },
@@ -229,7 +238,7 @@ export class StudentFeesService {
   async getMyVoucher(userId: string, voucherId: string) {
     const studentId = await this.studentId(userId);
     await this.expiry.expireOverdueVouchers();
-    const today = this.expiry.startOfToday();
+    const today = await this.expiry.startOfToday();
 
     const voucher = await this.prisma.feeVoucher.findFirst({
       where: { id: voucherId, studentFeeRecord: { studentId } },
@@ -326,7 +335,7 @@ export class StudentFeesService {
   ): Promise<{ html: string } | { error: string; status: number }> {
     const studentId = await this.studentId(userId);
     await this.expiry.expireOverdueVouchers();
-    const today = this.expiry.startOfToday();
+    const today = await this.expiry.startOfToday();
     const voucher = await this.prisma.feeVoucher.findUnique({
       where: { id: voucherId },
       select: {
@@ -368,6 +377,11 @@ export class StudentFeesService {
       };
     }
 
-    return { html: renderChallanHtml(voucher.snapshotJson as unknown as ChallanSnapshot) };
+    return {
+      html: renderChallanHtml(
+        voucher.snapshotJson as unknown as ChallanSnapshot,
+        await this.institutionSettings(),
+      ),
+    };
   }
 }

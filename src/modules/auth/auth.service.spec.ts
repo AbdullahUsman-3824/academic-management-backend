@@ -4,6 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../database/prisma.service';
 import { UserService } from '../user/user.service';
 import { RoleService } from '../user/role/role.service';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -16,6 +17,7 @@ describe('AuthService', () => {
         { provide: JwtService, useValue: {} },
         { provide: PrismaService, useValue: {} },
         { provide: RoleService, useValue: {} },
+        { provide: SystemSettingsService, useValue: {} },
       ],
     }).compile();
 

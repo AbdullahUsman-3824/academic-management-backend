@@ -1,6 +1,7 @@
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
+import express from 'express';
 import { AppModule } from './app.module';
 import 'dotenv/config';
 
@@ -44,7 +45,11 @@ async function bootstrap() {
 
   const isProduction = process.env.NODE_ENV === 'production';
 
-  const app = await NestFactory.create(AppModule);
+  // Student profile images are posted as base64 JSON. A 2 MB image expands to
+  // roughly 2.7 MB, so allow a bounded 4 MB request body for these payloads.
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
+  app.use(express.json({ limit: '4mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '4mb' }));
 
   app.use(cookieParser());
 

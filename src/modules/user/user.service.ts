@@ -12,10 +12,12 @@ import { UpdateUserDto } from './dto/update-user.dto';
 import { SafeUser } from '../../common/types/user';
 import { USER_STATUS } from '../../common/constants/user-status';
 import { ROLES } from '../../common/constants/roles';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../system-settings/settings.registry';
 
 @Injectable()
 export class UserService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly settings: SystemSettingsService) {}
 
   /**
    * Create a new user.
@@ -25,8 +27,9 @@ export class UserService {
     data: CreateUserDto & { mustChangePassword?: boolean },
     tx?: Prisma.TransactionClient,
   ): Promise<SafeUser> {
-    if (data.password.length < 12) {
-      throw new BadRequestException('Passwords must be at least 12 characters long');
+    const minimumLength = await this.settings.getValue<number>(SETTING_KEYS.passwordLength, tx ?? this.prisma);
+    if (data.password.length < minimumLength) {
+      throw new BadRequestException(`Passwords must be at least ${minimumLength} characters long`);
     }
     const client = tx ?? this.prisma;
 
@@ -42,9 +45,10 @@ export class UserService {
 
     const { password: _password, ...rest } = data;
     const passwordHash = await argon2.hash(data.password);
+    const mustChangePassword = data.mustChangePassword ?? await this.settings.getValue<boolean>(SETTING_KEYS.firstPasswordChange, client);
 
     return client.user.create({
-      data: { ...rest, passwordHash },
+      data: { ...rest, mustChangePassword, passwordHash },
       omit: { passwordHash: true },
     });
   }
@@ -135,8 +139,8 @@ export class UserService {
     }
 
     const { password, ...rest } = data;
-    if (password && password.length < 12) {
-      throw new BadRequestException('Passwords must be at least 12 characters long');
+    if (password && password.length < await this.settings.getValue<number>(SETTING_KEYS.passwordLength)) {
+      throw new BadRequestException(`Passwords must be at least ${await this.settings.getValue<number>(SETTING_KEYS.passwordLength)} characters long`);
     }
 
     const updateData: Prisma.UserUncheckedUpdateInput = {

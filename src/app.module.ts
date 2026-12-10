@@ -18,6 +18,7 @@ import { FinanceModule } from './modules/finance/finance.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
 import { CsrfGuard } from './common/guards/csrf.guard';
+import { SystemSettingsModule } from './modules/system-settings/system-settings.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { CsrfGuard } from './common/guards/csrf.guard';
     AcademicModule,
     ResultsModule,
     FinanceModule,
+    SystemSettingsModule,
   ],
   controllers: [AppController],
   providers: [

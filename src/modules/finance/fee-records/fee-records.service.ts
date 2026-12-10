@@ -31,6 +31,7 @@ import {
   type ComponentRow,
 } from '../common/structure.util';
 import { auditEntry } from '../common/audit.util';
+import { startOfInstitutionDay } from '../../system-settings/institution-config.util';
 import { VouchersService } from '../vouchers/vouchers.service';
 
 interface PlanStructure {
@@ -739,8 +740,7 @@ export class FeeRecordsService {
     });
     if (!student) throw new NotFoundException('Student not found');
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = await startOfInstitutionDay(this.prisma);
     const records = await this.prisma.studentFeeRecord.findMany({
       where: { studentId },
       orderBy: { createdAt: 'desc' },

@@ -29,9 +29,11 @@ import {
   renderChallanHtml,
   renderChallansHtml,
   type ChallanSnapshot,
+  type ChallanInstitutionSettings,
 } from './challan.html';
 import { auditEntry } from '../common/audit.util';
 import { VoucherExpiryService } from '../common/voucher-expiry.service';
+import { loadInstitutionConfig } from '../../system-settings/institution-config.util';
 
 const RECORD_INCLUDE = {
   student: {
@@ -66,6 +68,10 @@ export class VouchersService {
       prisma,
     ),
   ) {}
+
+  private async institutionSettings(): Promise<ChallanInstitutionSettings> {
+    return await loadInstitutionConfig(this.prisma) as ChallanInstitutionSettings;
+  }
 
   /** Delegates to the shared lazy-expiry helper (also used by student fees). */
   expireOverdueVouchers(): Promise<number> {
@@ -574,7 +580,7 @@ export class VouchersService {
     // Expiry is derived on read as well: a challan nobody paid past its due
     // date is EXPIRED even if a concurrent sweep has not persisted it yet, so
     // the desk can reissue it with the late fine.
-    const today = this.expiry.startOfToday();
+    const today = await this.expiry.startOfToday();
     const withStatus = data.map((v) => ({
       ...v,
       effectiveStatus: this.expiry.effectiveStatus(v, today),
@@ -607,7 +613,7 @@ export class VouchersService {
     if (!voucher) throw new NotFoundException('Voucher not found');
     return {
       ...voucher,
-      effectiveStatus: this.expiry.effectiveStatus(voucher),
+      effectiveStatus: this.expiry.effectiveStatus(voucher, await this.expiry.startOfToday()),
     };
   }
 
@@ -628,7 +634,7 @@ export class VouchersService {
       },
     });
 
-    return renderChallanHtml(voucher.snapshotJson as unknown as ChallanSnapshot);
+    return renderChallanHtml(voucher.snapshotJson as unknown as ChallanSnapshot, await this.institutionSettings());
   }
 
   // ── Class-level challan control (finance portal) ──────────────────────────
@@ -1078,6 +1084,7 @@ export class VouchersService {
     return renderChallansHtml(
       vouchers.map((v) => v.snapshotJson as unknown as ChallanSnapshot),
       `Fee Challans (${vouchers.length})`,
+      await this.institutionSettings(),
     );
   }
 

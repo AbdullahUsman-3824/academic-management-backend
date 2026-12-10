@@ -5,6 +5,7 @@ import {
   IsEmail,
   IsDateString,
   IsEnum,
+  MaxLength,
 } from 'class-validator';
 import { Gender } from '../enums/student-status.enum';
 
@@ -43,6 +44,7 @@ export class UpdateStudentDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(3_000_000)
   profileImageUrl?: string;
 
   @IsOptional()

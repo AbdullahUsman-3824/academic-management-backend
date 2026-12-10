@@ -48,8 +48,8 @@ finance UI until that work is added.
 
 ## Password and deployment configuration
 
-Account creation and configured default passwords must contain at least 12 characters. Password changes and admin resets must contain at least 8. Configure `ADMIN_PASSWORD`,
-`DEFAULT_STUDENT_PASSWORD`, and `DEFAULT_FACULTY_PASSWORD` as secret values of
+Configured student and faculty default passwords in System Settings must contain at least 8 characters. Password changes and admin resets must contain at least 8. Configure `ADMIN_PASSWORD`,
+`DEFAULT_STUDENT_PASSWORD`, and `DEFAULT_FACULTY_PASSWORD` as initial values of
 at least 12 characters. Faculty creation fails if the faculty default is
 missing and no per-user password is supplied. New and existing student and
 faculty accounts are required to change their initial/reset password at first

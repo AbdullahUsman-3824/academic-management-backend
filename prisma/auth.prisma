@@ -8,6 +8,8 @@ model User {
   status       String    @default("active")
   lastLoginAt  DateTime? @map("last_login_at")
   mustChangePassword Boolean @default(false) @map("must_change_password")
+  failedLoginAttempts Int @default(0) @map("failed_login_attempts")
+  lockedUntil DateTime? @map("locked_until")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime? @map("updated_at")
 
@@ -26,6 +28,32 @@ model User {
   sectionTransfers     StudentSectionTransferHistory[] @relation("SectionTransferActor")
 
   @@map("users")
+}
+
+model SystemSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique
+  value       Json
+  category    String
+  description String?
+  updatedBy   String?  @map("updated_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([category])
+  @@map("system_settings")
+}
+
+model SystemSettingAudit {
+  id        String   @id @default(uuid()) @db.Uuid
+  key       String
+  oldValue  Json?    @map("old_value")
+  newValue  Json?    @map("new_value")
+  changedBy String?  @map("changed_by") @db.Uuid
+  changedAt DateTime @default(now()) @map("changed_at")
+
+  @@index([key, changedAt])
+  @@map("system_setting_audit")
 }
 
 model Role {

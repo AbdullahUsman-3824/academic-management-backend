@@ -22,6 +22,8 @@ import type {
   PaginatedFaculty,
   TeachingLoad,
 } from '../types/faculty.types';
+import { SystemSettingsService } from '../../../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../../../system-settings/settings.registry';
 
 @Injectable()
 export class FacultyService {
@@ -29,22 +31,40 @@ export class FacultyService {
     private readonly prisma: PrismaService,
     private readonly userService: UserService,
     private readonly roleService: RoleService,
+    private readonly systemSettings: SystemSettingsService,
   ) {}
 
   async create(dto: CreateFacultyDto): Promise<FacultyDetail> {
     const facultyRole = await this.roleService.findByName(ROLES.FACULTY);
-    const defaultPassword = process.env.DEFAULT_FACULTY_PASSWORD;
+    const [defaultPassword, automaticNumbers, numberPrefix, changePassword] = await Promise.all([
+      this.systemSettings.getValue<string>(SETTING_KEYS.facultyPassword),
+      this.systemSettings.getValue<boolean>(SETTING_KEYS.autoEmployeeNumber),
+      this.systemSettings.getValue<string>(SETTING_KEYS.employeePrefix),
+      this.systemSettings.getValue<boolean>(SETTING_KEYS.firstPasswordChange),
+    ]);
     if (!dto.password && !defaultPassword) {
       throw new BadRequestException(
-        'DEFAULT_FACULTY_PASSWORD must be configured when no password is provided',
+        'Configure a default faculty password in System Settings when no password is provided',
       );
+    }
+    if (!dto.employeeNumber && !automaticNumbers) {
+      throw new BadRequestException('Employee number is required while automatic employee number generation is disabled');
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // Normalize employee number and username for consistent checking
-      const normalizedEmployeeNumber = dto.employeeNumber.toUpperCase();
+      let employeeNumber = dto.employeeNumber?.trim();
+      if (!employeeNumber && automaticNumbers) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`employee-number:${numberPrefix}`}))`;
+        const existingNumbers = await tx.faculty.findMany({ where: { employeeNumber: { startsWith: numberPrefix } }, select: { employeeNumber: true } });
+        const maxSequence = existingNumbers.reduce((max, item) => {
+          const suffix = item.employeeNumber.slice(numberPrefix.length);
+          return /^\d+$/.test(suffix) ? Math.max(max, Number(suffix)) : max;
+        }, 0);
+        employeeNumber = `${numberPrefix}${String(maxSequence + 1).padStart(4, '0')}`;
+      }
+      const normalizedEmployeeNumber = employeeNumber!.toUpperCase();
       const normalizedUsername = (
-        dto.username || dto.employeeNumber
+      dto.username || normalizedEmployeeNumber
       ).toLowerCase();
 
       // 1. Check for existing records
@@ -86,7 +106,7 @@ export class FacultyService {
           username: normalizedUsername,
           password: dto.password || defaultPassword!,
           roleId: facultyRole.id,
-          mustChangePassword: true,
+          mustChangePassword: changePassword,
         },
         tx,
       );

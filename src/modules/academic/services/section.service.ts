@@ -5,6 +5,8 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
+import { SystemSettingsService } from '../../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../../system-settings/settings.registry';
 import {
   Prisma,
   AcademicSessionStatus,
@@ -21,11 +23,6 @@ import {
 
 type Db = PrismaService | Prisma.TransactionClient;
 
-const MAX_ALLOCATIONS_PER_FACULTY_PER_SESSION = (() => {
-  const parsed = Number(process.env.MAX_ALLOCATIONS_PER_FACULTY_PER_SESSION);
-  return Number.isInteger(parsed) && parsed >= 1 ? parsed : 8;
-})();
-
 const IMMUTABLE_RESULT_STATUSES: CourseEnrollmentStatus[] = [
   CourseEnrollmentStatus.COMPLETED,
   CourseEnrollmentStatus.FAILED,
@@ -33,7 +30,7 @@ const IMMUTABLE_RESULT_STATUSES: CourseEnrollmentStatus[] = [
 
 @Injectable()
 export class SectionService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly systemSettings: SystemSettingsService) {}
 
   // ─────────────────────────────────────────────
   // Create a new section for a batch
@@ -281,6 +278,16 @@ export class SectionService {
           throw new BadRequestException(
             `No academic record exists in session "${session.name}" for this batch for: ${labels.join(', ')}`,
           );
+        }
+
+        const capacity = await tx.batch.findUnique({ where: { id: batchId }, select: { sectionCapacity: true } });
+        if (capacity?.sectionCapacity !== null && capacity?.sectionCapacity !== undefined) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`batch-capacity:${batchId}`}))`;
+          const movingCount = records.filter((record) => record.sectionId !== targetSection.id && record.status === StudentAcademicRecordStatus.ENROLLED).length;
+          const targetCount = await tx.studentAcademicRecord.count({ where: { sectionId: targetSection.id, status: StudentAcademicRecordStatus.ENROLLED } });
+          if (targetCount + movingCount > capacity.sectionCapacity) {
+            throw new BadRequestException(`Section '${targetSection.name}' would exceed its capacity of ${capacity.sectionCapacity} students`);
+          }
         }
 
         const targetAllocations = await tx.courseAllocation.findMany({
@@ -652,6 +659,7 @@ export class SectionService {
     batchId: string,
     sectionId?: string | null,
     client: Db = this.prisma,
+    capacity?: number,
   ): Promise<{
     id: string;
     name: string;
@@ -665,6 +673,10 @@ export class SectionService {
         throw new BadRequestException(
           `Section '${section.name}' is deactivated and cannot receive new students.`,
         );
+      }
+      if (capacity !== undefined) {
+        const enrolled = await client.studentAcademicRecord.count({ where: { sectionId, status: StudentAcademicRecordStatus.ENROLLED } });
+        if (enrolled >= capacity) throw new BadRequestException(`Section '${section.name}' has reached its capacity of ${capacity} students`);
       }
       return {
         id: section.id,
@@ -710,8 +722,11 @@ export class SectionService {
       }),
     );
 
-    // 5. Pick the one with the fewest students (ties → first by name)
-    const chosen = counts.reduce((best, curr) =>
+    const available = capacity === undefined ? counts : counts.filter((section) => section.studentCount < capacity);
+    if (available.length === 0) throw new BadRequestException(`All active sections in this batch have reached their capacity of ${capacity} students`);
+
+    // Pick the eligible section with the fewest students (ties → first by name)
+    const chosen = available.reduce((best, curr) =>
       curr.studentCount < best.studentCount ? curr : best,
     );
 
@@ -867,6 +882,7 @@ export class SectionService {
     }
 
     for (const [facultyId, extraRegular] of workloadByFaculty) {
+      const maxAllocations = await this.systemSettings.getValue<number>(SETTING_KEYS.allocationLimit, client);
       const activeRegular = await client.courseAllocation.count({
         where: {
           facultyId,
@@ -877,13 +893,13 @@ export class SectionService {
       });
       if (
         activeRegular + extraRegular >
-        MAX_ALLOCATIONS_PER_FACULTY_PER_SESSION
+        maxAllocations
       ) {
         const faculty = sourceAllocations.find(
           (allocation) => allocation.facultyId === facultyId,
         )!.faculty;
         throw new BadRequestException(
-          `${this.fullName(faculty)} would exceed the maximum of ${MAX_ALLOCATIONS_PER_FACULTY_PER_SESSION} active regular allocations for this session. Reassign faculty before copying.`,
+          `${this.fullName(faculty)} would exceed the maximum of ${maxAllocations} active regular allocations for this session. Reassign faculty before copying.`,
         );
       }
     }

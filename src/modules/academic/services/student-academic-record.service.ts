@@ -61,7 +61,7 @@ export class StudentAcademicRecordService {
     // Batch exists + active?
     const batch = await client.batch.findUnique({
       where: { id: batchId },
-      select: { id: true, status: true },
+      select: { id: true, status: true, sectionCapacity: true },
     });
     if (!batch) throw new NotFoundException('Batch not found');
     if (batch.status !== BatchStatus.ACTIVE) {
@@ -114,10 +114,14 @@ export class StudentAcademicRecordService {
     }
 
     // ── Get the section (auto-create "A" if needed) ──
+    if (batch.sectionCapacity !== null) {
+      await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`batch-capacity:${batchId}`}))`;
+    }
     const suggested = await this.sectionService.suggestSection(
       batchId,
       sectionId,
       client,
+      batch.sectionCapacity ?? undefined,
     );
 
     // ── Create the record ──────────────────────

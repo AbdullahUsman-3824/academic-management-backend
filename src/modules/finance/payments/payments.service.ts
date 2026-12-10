@@ -16,6 +16,7 @@ import { RecordPaymentDto } from './dto/record-payment.dto';
 import { QueryPaymentsDto } from './dto/query-payments.dto';
 import { amountToPaisa, paisaToAmount } from '../common/money.util';
 import { auditEntry } from '../common/audit.util';
+import { startOfInstitutionDay } from '../../system-settings/institution-config.util';
 
 type Tx = Prisma.TransactionClient;
 
@@ -204,8 +205,7 @@ export class PaymentsService {
         if (!voucher || voucher.studentFeeRecordId !== record.id) {
           throw new BadRequestException('Voucher does not belong to this fee record');
         }
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const today = await startOfInstitutionDay(tx);
         if (
           voucher.status !== VoucherStatus.ISSUED ||
           voucher.dueDate.getTime() < today.getTime()

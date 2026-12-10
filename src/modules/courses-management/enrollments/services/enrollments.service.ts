@@ -21,6 +21,8 @@ import {
   CourseAllocationStatus,
   AcademicSessionStatus,
 } from '../../../../generated/prisma/enums';
+import { SystemSettingsService } from '../../../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../../../system-settings/settings.registry';
 
 interface EnrollmentCreationOptions {
   adminOverride?: boolean;
@@ -39,7 +41,7 @@ interface EnrollmentCreationInput {
 
 @Injectable()
 export class EnrollmentsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly systemSettings: SystemSettingsService) {}
 
   // ==========================================
   // CONTROLLER METHODS
@@ -59,6 +61,9 @@ export class EnrollmentsService {
 
     const isReappear = dto.enrollmentType === 'REAPPEAR';
     const isExtra = dto.enrollmentType === 'EXTRA';
+
+    const allowed = await this.systemSettings.getValue<boolean>(isReappear ? SETTING_KEYS.reappearEnrollment : SETTING_KEYS.extraEnrollment);
+    if (!allowed) throw new BadRequestException(isReappear ? 'Reappear enrollment is disabled by System Settings' : 'Extra course enrollment is disabled by System Settings');
 
     return this.prisma.$transaction(
       async (tx) => {

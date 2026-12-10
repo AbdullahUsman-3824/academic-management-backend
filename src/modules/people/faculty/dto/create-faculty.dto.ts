@@ -10,9 +10,10 @@ import {
 import { Gender } from '../enums/faculty-status.enum';
 
 export class CreateFacultyDto {
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
-  employeeNumber!: string;
+  employeeNumber?: string;
 
   @IsString()
   @IsNotEmpty()
@@ -73,6 +74,5 @@ export class CreateFacultyDto {
 
   @IsOptional()
   @IsString()
-  @MinLength(12)
   password?: string;
 }

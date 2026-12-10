@@ -9,16 +9,10 @@ import { CreateBatchDto, UpdateBatchDto } from '../dto/batch.dto';
 import { BatchStatus } from '../../../generated/prisma/enums';
 import { Prisma } from '../../../generated/prisma/client';
 import { MappedBatchResponse } from '../types/academic.types';
+import { SystemSettingsService } from '../../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../../system-settings/settings.registry';
 
 type TxClient = Prisma.TransactionClient;
-
-const DEFAULT_PROGRAM_DURATION = process.env.DEFAULT_PROGRAM_DURATION
-  ? parseInt(process.env.DEFAULT_PROGRAM_DURATION, 10)
-  : 5;
-
-const DEFAULT_SECTION_CAPACITY = process.env.DEFAULT_SECTION_CAPACITY
-  ? parseInt(process.env.DEFAULT_SECTION_CAPACITY, 10)
-  : 100;
 
 const BATCH_WITH_RELATIONS = {
   entryYear: true,
@@ -36,7 +30,7 @@ type BatchWithRelations = Prisma.BatchGetPayload<{
 
 @Injectable()
 export class BatchService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly systemSettings: SystemSettingsService) {}
 
   private validateStatus(status?: BatchStatus) {
     if (status && !Object.values(BatchStatus).includes(status)) {
@@ -51,6 +45,10 @@ export class BatchService {
       createBatchDto;
 
     const client = tx ?? this.prisma;
+    const [defaultDuration, defaultCapacity] = await Promise.all([
+      this.systemSettings.getValue<number>(SETTING_KEYS.programDuration, client),
+      this.systemSettings.getValue<number>(SETTING_KEYS.sectionCapacity, client),
+    ]);
 
     // Ensure the referenced AcademicYear exists
     const entryYear = await client.academicYear.findUnique({
@@ -75,8 +73,8 @@ export class BatchService {
           name,
           entryYearId,
           currentSemesterId: firstSemester.id,
-          programDuration: programDuration ?? DEFAULT_PROGRAM_DURATION,
-          sectionCapacity: sectionCapacity ?? DEFAULT_SECTION_CAPACITY,
+          programDuration: programDuration ?? defaultDuration,
+          sectionCapacity: sectionCapacity ?? defaultCapacity,
           status: BatchStatus.ACTIVE,
         },
       });

@@ -19,10 +19,12 @@ import type { SafeUser } from '../../common/types/user';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { PERMISSIONS } from '../../common/constants/permissions';
 import { UpdatePasswordDto } from './dto/update-password.dto';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../system-settings/settings.registry';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(private readonly authService: AuthService, private readonly settings: SystemSettingsService) {}
 
   // Log In
   @Public()
@@ -34,8 +36,8 @@ export class AuthController {
   ) {
     const { accessToken, user } = await this.authService.login(dto);
 
-    const expiresIn = (process.env.JWT_EXPIRES_IN ?? '1d') as ms.StringValue;
-    const cookieMaxAgeMs = ms(expiresIn);
+    const minutes = await this.settings.getValue<number>(SETTING_KEYS.sessionMinutes);
+    const cookieMaxAgeMs = ms(`${minutes}m` as ms.StringValue);
 
     res.cookie('access_token', accessToken, {
       httpOnly: true,

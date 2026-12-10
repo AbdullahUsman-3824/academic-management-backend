@@ -5,8 +5,10 @@ import { RoleService } from './role/role.service';
 import { UserController } from './user.controller';
 import { UserService } from './user.service';
 import { RoleController } from './role/role.controller';
+import { SystemSettingsModule } from '../system-settings/system-settings.module';
 
 @Module({
+  imports: [SystemSettingsModule],
   controllers: [UserController, RoleController],
   providers: [
     UserService,

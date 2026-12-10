@@ -21,32 +21,21 @@ import {
   GetAllocationsQueryDto,
   UpdateAllocationDto,
 } from '../dto';
+import { SystemSettingsService } from '../../../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../../../system-settings/settings.registry';
 
 type TransactionClient = Prisma.TransactionClient;
 
 @Injectable()
 export class AllocationsService {
   private readonly logger = new Logger(AllocationsService.name);
-  private readonly maxAllocationsPerFaculty: number;
   private readonly facultyStatusActive = 'active';
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly enrollmentsService: EnrollmentsService,
+    private readonly systemSettings: SystemSettingsService,
   ) {
-    const configured = process.env.MAX_ALLOCATIONS_PER_FACULTY_PER_SESSION;
-    const parsed = configured === undefined ? Number.NaN : Number(configured);
-    this.maxAllocationsPerFaculty =
-      Number.isInteger(parsed) && parsed >= 1 ? parsed : 8;
-    if (
-      configured !== undefined &&
-      !(Number.isInteger(parsed) && parsed >= 1)
-    ) {
-      // Invalid configuration must not silently disable the workload safeguard.
-      this.logger.warn(
-        `Invalid MAX_ALLOCATIONS_PER_FACULTY_PER_SESSION="${configured}"; falling back to 8.`,
-      );
-    }
   }
 
   private async getActiveSessionOrThrow(
@@ -229,6 +218,7 @@ export class AllocationsService {
 
   async getFacultyOptions() {
     const session = await this.getActiveSessionOrThrow(this.prisma);
+    const maxAllocationsPerFaculty = await this.systemSettings.getValue<number>(SETTING_KEYS.allocationLimit);
     const faculties = await this.prisma.faculty.findMany({
       where: { status: this.facultyStatusActive },
       select: {
@@ -262,9 +252,9 @@ export class AllocationsService {
       ),
       designation: faculty.designation,
       workload: faculty._count.courseAllocations,
-      maxWorkload: this.maxAllocationsPerFaculty,
+      maxWorkload: maxAllocationsPerFaculty,
       atCapacity:
-        faculty._count.courseAllocations >= this.maxAllocationsPerFaculty,
+        faculty._count.courseAllocations >= maxAllocationsPerFaculty,
     }));
   }
 
@@ -456,6 +446,7 @@ export class AllocationsService {
     }
 
     await this.lockFaculty(tx, context.faculty.id);
+    const maxAllocationsPerFaculty = await this.systemSettings.getValue<number>(SETTING_KEYS.allocationLimit, tx);
     const activeLoad = await tx.courseAllocation.count({
       where: {
         facultyId: context.faculty.id,
@@ -464,9 +455,9 @@ export class AllocationsService {
         type: 'REGULAR',
       },
     });
-    if (activeLoad >= this.maxAllocationsPerFaculty) {
+    if (activeLoad >= maxAllocationsPerFaculty) {
       throw new BadRequestException(
-        `${this.buildFullName(context.faculty.firstName, context.faculty.middleName, context.faculty.lastName)} already holds the maximum of ${this.maxAllocationsPerFaculty} active course allocations for this session.`,
+        `${this.buildFullName(context.faculty.firstName, context.faculty.middleName, context.faculty.lastName)} already holds the maximum of ${maxAllocationsPerFaculty} active course allocations for this session.`,
       );
     }
 
@@ -683,6 +674,7 @@ export class AllocationsService {
         );
       }
 
+      await this.lockFaculty(tx, dto.facultyId);
       const activeLoad = await tx.courseAllocation.count({
         where: {
           facultyId: dto.facultyId,
@@ -691,6 +683,7 @@ export class AllocationsService {
           type: 'REGULAR',
         },
       });
+      const maxAllocationsPerFaculty = await this.systemSettings.getValue<number>(SETTING_KEYS.allocationLimit, tx);
       const existing = await tx.courseAllocation.findMany({
         where: {
           batchCourseAssignmentId: { in: dto.assignmentIds },
@@ -713,10 +706,10 @@ export class AllocationsService {
         ).length;
       if (
         activeLoad + reactivateCount + createCount >
-        this.maxAllocationsPerFaculty
+        maxAllocationsPerFaculty
       ) {
         throw new BadRequestException(
-          `Bulk allocation exceeds the faculty workload cap of ${this.maxAllocationsPerFaculty}.`,
+          `Bulk allocation exceeds the faculty workload cap of ${maxAllocationsPerFaculty}.`,
         );
       }
 
@@ -826,6 +819,7 @@ export class AllocationsService {
       }
 
       await this.lockFaculty(tx, dto.facultyId);
+      const maxAllocationsPerFaculty = await this.systemSettings.getValue<number>(SETTING_KEYS.allocationLimit, tx);
       const activeLoad = await tx.courseAllocation.count({
         where: {
           facultyId: dto.facultyId,
@@ -834,9 +828,9 @@ export class AllocationsService {
           type: 'REGULAR',
         },
       });
-      if (activeLoad >= this.maxAllocationsPerFaculty) {
+      if (activeLoad >= maxAllocationsPerFaculty) {
         throw new BadRequestException(
-          `${this.buildFullName(faculty.firstName, faculty.middleName, faculty.lastName)} already holds the maximum of ${this.maxAllocationsPerFaculty} active course allocations for this session.`,
+          `${this.buildFullName(faculty.firstName, faculty.middleName, faculty.lastName)} already holds the maximum of ${maxAllocationsPerFaculty} active course allocations for this session.`,
         );
       }
       const updated = await tx.courseAllocation.update({

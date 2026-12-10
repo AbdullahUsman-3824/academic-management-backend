@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { VoucherStatus } from '../../../generated/prisma/enums';
+import { startOfInstitutionDay } from '../../system-settings/institution-config.util';
 
 /**
  * Lazy challan expiry. There is deliberately no timer or cron: every API that
@@ -19,9 +20,8 @@ export class VoucherExpiryService {
   // dueDate is date-only (@db.Date, read back at UTC midnight), so anchor
   // today's calendar date at UTC midnight to compare dates exactly in any
   // server timezone: due today is payable, due yesterday is expired.
-  startOfToday(): Date {
-    const now = new Date();
-    return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  startOfToday(): Promise<Date> {
+    return startOfInstitutionDay(this.prisma);
   }
 
   /**
@@ -32,7 +32,7 @@ export class VoucherExpiryService {
     const res = await this.prisma.feeVoucher.updateMany({
       where: {
         status: VoucherStatus.ISSUED,
-        dueDate: { lt: this.startOfToday() },
+        dueDate: { lt: await this.startOfToday() },
       },
       data: { status: VoucherStatus.EXPIRED },
     });
@@ -45,7 +45,7 @@ export class VoucherExpiryService {
   /** Read-time fallback for rows a concurrent sweep has not persisted yet. */
   effectiveStatus(
     v: { status: VoucherStatus; dueDate: Date },
-    today: Date = this.startOfToday(),
+    today: Date,
   ): VoucherStatus {
     return v.status === VoucherStatus.ISSUED &&
       v.dueDate.getTime() < today.getTime()

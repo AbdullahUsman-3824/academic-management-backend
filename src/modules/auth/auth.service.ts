@@ -10,6 +10,8 @@ import { JwtPayload, LoginResult } from '../../common/types/auth';
 import { SafeUser, UserResponse } from '../../common/types/user';
 import { UpdatePasswordDto } from './dto/update-password.dto';
 import { ROLES } from '../../common/constants/roles';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../system-settings/settings.registry';
 
 @Injectable()
 export class AuthService {
@@ -20,6 +22,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly prisma: PrismaService,
     private readonly roleService: RoleService,
+    private readonly systemSettings: SystemSettingsService,
   ) {}
 
   async validateUser(
@@ -37,11 +40,33 @@ export class AuthService {
   }
 
   async login(dto: LoginDto): Promise<LoginResult> {
-    const user = await this.validateUser(dto.username, dto.password);
-
-    if (!user) {
+    const userWithHash = await this.userService.findByUsername(dto.username);
+    if (!userWithHash) {
       throw new UnauthorizedException('Invalid username or password');
     }
+
+    if (userWithHash.lockedUntil && userWithHash.lockedUntil > new Date()) {
+      throw new UnauthorizedException('Account is temporarily locked. Try again later.');
+    }
+    if (userWithHash.lockedUntil && userWithHash.lockedUntil <= new Date()) {
+      await this.prisma.user.update({ where: { id: userWithHash.id }, data: { failedLoginAttempts: 0, lockedUntil: null } });
+    }
+    const isMatch = await this.userService.verifyPassword(userWithHash, dto.password);
+    if (!isMatch) {
+      const [maximum, duration] = await Promise.all([
+        this.systemSettings.getValue<number>(SETTING_KEYS.maxLoginAttempts),
+        this.systemSettings.getValue<number>(SETTING_KEYS.lockoutMinutes),
+      ]);
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userWithHash.id}))`;
+        const current = await tx.user.findUniqueOrThrow({ where: { id: userWithHash.id }, select: { failedLoginAttempts: true } });
+        const attempts = current.failedLoginAttempts + 1;
+        await tx.user.update({ where: { id: userWithHash.id }, data: { failedLoginAttempts: attempts, lockedUntil: attempts >= maximum ? new Date(Date.now() + duration * 60_000) : null } });
+      });
+      throw new UnauthorizedException('Invalid username or password');
+    }
+    await this.prisma.user.update({ where: { id: userWithHash.id }, data: { failedLoginAttempts: 0, lockedUntil: null } });
+    const { passwordHash: _, ...user } = userWithHash;
 
     if (user.status !== 'active') {
       throw new UnauthorizedException('Invalid username or password');
@@ -58,7 +83,7 @@ export class AuthService {
       });
 
     return {
-      accessToken: this.jwtService.sign(payload),
+      accessToken: this.jwtService.sign(payload, { expiresIn: `${await this.systemSettings.getValue<number>(SETTING_KEYS.sessionMinutes)}m` }),
       user: await this.toUserResponse(user),
     };
   }
@@ -83,6 +108,8 @@ export class AuthService {
   }
 
   async updatePassword(actor: SafeUser, dto: UpdatePasswordDto) {
+    const minimumLength = await this.systemSettings.getValue<number>(SETTING_KEYS.passwordLength);
+    if (dto.newPassword.length < minimumLength) throw new BadRequestException(`Password must be at least ${minimumLength} characters`);
     if (dto.targetUserId && dto.targetUserId !== actor.id) {
       const actorRole = await this.roleService.findById(actor.roleId);
       if (actorRole.name.toLowerCase() !== ROLES.ADMIN) {
@@ -110,6 +137,9 @@ export class AuthService {
       actorRole.name.toLowerCase() === ROLES.FINANCE && actor.mustChangePassword;
     if (!canChangeOwnPassword && !canCompleteFinanceReset) {
       throw new ForbiddenException('Self-service password change is for students and faculty');
+    }
+    if (!actor.mustChangePassword && !(await this.systemSettings.getValue<boolean>(SETTING_KEYS.selfServiceReset))) {
+      throw new ForbiddenException('Self-service password changes are disabled by System Settings');
     }
     const actorWithHash = await this.userService.findByUsername(actor.username);
     if (!dto.currentPassword || !actorWithHash || !(await this.userService.verifyPassword(actorWithHash, dto.currentPassword))) {

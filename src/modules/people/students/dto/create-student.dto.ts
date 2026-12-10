@@ -67,7 +67,7 @@ export class CreateStudentDto {
 
   @IsOptional()
   @IsString()
-  @MaxLength(2_000_000)
+  @MaxLength(3_000_000)
   profileImageUrl?: string;
 
   @IsOptional()

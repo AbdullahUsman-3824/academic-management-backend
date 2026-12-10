@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { UserService } from './user.service';
 import { PrismaService } from '../../database/prisma.service';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
 
 describe('UserService', () => {
   let service: UserService;
@@ -10,6 +11,7 @@ describe('UserService', () => {
       providers: [
         UserService,
         { provide: PrismaService, useValue: {} },
+        { provide: SystemSettingsService, useValue: {} },
       ],
     }).compile();
 

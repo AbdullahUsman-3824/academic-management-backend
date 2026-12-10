@@ -38,6 +38,8 @@ import {
 } from '../../../../generated/prisma/client';
 import type { CellValue } from 'exceljs';
 import ExcelJS from 'exceljs';
+import { SystemSettingsService } from '../../../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../../../system-settings/settings.registry';
 
 const latestRecordSelect = {
   orderBy: { academicSession: { startDate: 'desc' } },
@@ -73,15 +75,16 @@ export class StudentsService {
     private readonly userService: UserService,
     private readonly roleService: RoleService,
     private readonly studentAcademicRecordService: StudentAcademicRecordService,
+    private readonly systemSettings: SystemSettingsService,
   ) {}
 
   // ── Enroll one student ────────────────────────────────────────────────────
 
   async create(dto: CreateStudentDto, actorId?: string) {
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
-    const defaultPassword = process.env.DEFAULT_STUDENT_PASSWORD;
+    const defaultPassword = await this.systemSettings.getValue<string>(SETTING_KEYS.studentPassword);
     if (!defaultPassword) {
-      throw new Error('DEFAULT_STUDENT_PASSWORD must be configured');
+      throw new BadRequestException('Configure a default student password in System Settings before creating students');
     }
 
     return this.prisma.$transaction(
@@ -115,7 +118,7 @@ export class StudentsService {
             username: dto.stdRegNumber.toLowerCase(),
             password: defaultPassword,
             roleId: studentRole.id,
-            mustChangePassword: true,
+            mustChangePassword: await this.systemSettings.getValue<boolean>(SETTING_KEYS.firstPasswordChange, tx),
           },
           tx,
         );
@@ -479,7 +482,7 @@ export class StudentsService {
         include: detailInclude,
       });
       return this.toDetail(student);
-    });
+    }, { maxWait: 10_000, timeout: 30_000 });
   }
 
   // ── Status only ───────────────────────────────────────────────────────────
@@ -562,9 +565,9 @@ export class StudentsService {
 
     // Pre-load once
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
-    const defaultPassword = process.env.DEFAULT_STUDENT_PASSWORD;
+    const defaultPassword = await this.systemSettings.getValue<string>(SETTING_KEYS.studentPassword);
     if (!defaultPassword) {
-      throw new Error('DEFAULT_STUDENT_PASSWORD must be configured');
+      throw new BadRequestException('Configure a default student password in System Settings before importing students');
     }
 
     const allBatches = await this.prisma.batch.findMany({
@@ -738,7 +741,6 @@ export class StudentsService {
             }),
             tx.user.findUnique({ where: { username: stdRegNumber! } }),
           ]);
-
           if (existingStudent?.stdRegNumber === stdRegNumber) {
             throw new ConflictException(
               'Student registration number already exists',
@@ -756,6 +758,7 @@ export class StudentsService {
               username: stdRegNumber!,
               password: defaultPassword,
               roleId: studentRole.id,
+              mustChangePassword: await this.systemSettings.getValue<boolean>(SETTING_KEYS.firstPasswordChange, tx),
             },
             tx,
           );

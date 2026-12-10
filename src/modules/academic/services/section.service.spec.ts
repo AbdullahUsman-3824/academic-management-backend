@@ -67,7 +67,10 @@ function createPrismaMock(): MockPrisma {
 }
 
 function serviceWith(prisma: MockPrisma) {
-  return new SectionService(prisma as unknown as PrismaService);
+  return new SectionService(
+    prisma as unknown as PrismaService,
+    { getValue: jest.fn().mockResolvedValue(8) } as never,
+  );
 }
 
 describe('SectionService', () => {

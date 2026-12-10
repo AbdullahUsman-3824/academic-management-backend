@@ -17,9 +17,10 @@ import { SectionController } from './controllers/batch-sections.controller';
 import { AdminDashboardController } from './controllers/admin-dashboard.controller';
 import { AdminDashboardService } from './services/admin-dashboard.service';
 import { EnrollmentsModule } from '../courses-management/enrollments/enrollments.module';
+import { SystemSettingsModule } from '../system-settings/system-settings.module';
 
 @Module({
-  imports: [DatabaseModule, EnrollmentsModule],
+  imports: [DatabaseModule, EnrollmentsModule, SystemSettingsModule],
   controllers: [
     AcademicController,
     AcademicYearController,

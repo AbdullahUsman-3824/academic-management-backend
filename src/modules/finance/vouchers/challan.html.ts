@@ -64,19 +64,51 @@ const esc = (v: string | number | boolean | null | undefined): string =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
-const fmtDate = (iso: string | null | undefined): string => {
+export interface ChallanInstitutionSettings {
+  name?: string;
+  logo?: string;
+  address?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  websiteUrl?: string;
+  timezone?: string;
+  dateFormat?: 'DD-MM-YYYY' | 'MM-DD-YYYY' | 'YYYY-MM-DD';
+  currency?: string;
+}
+
+const DEFAULT_INSTITUTION: Required<ChallanInstitutionSettings> = {
+  name: 'Institution', logo: '', address: '',
+  contactEmail: '', contactPhone: '', websiteUrl: '',
+  timezone: 'Asia/Karachi', dateFormat: 'YYYY-MM-DD', currency: 'PKR',
+};
+
+const fmtDate = (iso: string | null | undefined, settings: Required<ChallanInstitutionSettings>): string => {
   if (!iso) return '';
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toISOString().slice(0, 10);
+  if (Number.isNaN(d.getTime())) return iso;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: settings.timezone, day: '2-digit', month: '2-digit', year: 'numeric',
+  }).formatToParts(d);
+  const part = (key: string) => parts.find((item) => item.type === key)?.value ?? '';
+  const formats = {
+    'DD-MM-YYYY': `${part('day')}-${part('month')}-${part('year')}`,
+    'MM-DD-YYYY': `${part('month')}-${part('day')}-${part('year')}`,
+    'YYYY-MM-DD': `${part('year')}-${part('month')}-${part('day')}`,
+  };
+  return formats[settings.dateFormat];
 };
 
 const toPaisa = (v: string | number): number => Math.round(Number(v) * 100);
 
-const money = (v: string | number): string =>
-  Number(v).toLocaleString('en-PK', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+const money = (v: string | number, currency: string): string => {
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
+    }).format(Number(v));
+  } catch {
+    return `${currency} ${Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+};
 
 const ONES = [
   '',
@@ -160,14 +192,14 @@ export function amountInWords(amount: string | number): string {
  * amount this challan collects, so an installment challan never repeats a
  * component in full.
  */
-function challanLines(s: ChallanSnapshot): Array<{ label: string; amount: string }> {
+function challanLines(s: ChallanSnapshot, currency: string): Array<{ label: string; amount: string }> {
   if (s.lines?.length) {
     return s.lines.map((l) => ({
       label: l.label,
       // Stored snapshots keep plain numbers; the form always shows separators.
       amount:
         l.amount && Number.isFinite(Number(l.amount))
-          ? money(l.amount)
+          ? money(l.amount, currency)
           : l.amount,
     }));
   }
@@ -179,13 +211,13 @@ function challanLines(s: ChallanSnapshot): Array<{ label: string; amount: string
   const finePaisa = toPaisa(s.fineAmount ?? '0');
 
   const tail = [
-    { label: 'Fine', amount: finePaisa ? money(finePaisa / 100) : '' },
+    { label: 'Fine', amount: finePaisa ? money(finePaisa / 100, currency) : '' },
     { label: 'Arrears (any)', amount: '' },
   ];
 
   if (rows.length === 0) {
     return [
-      { label: 'Semester Fee', amount: money(duePaisa / 100) },
+      { label: 'Semester Fee', amount: money(duePaisa / 100, currency) },
       ...tail,
     ];
   }
@@ -201,13 +233,13 @@ function challanLines(s: ChallanSnapshot): Array<{ label: string; amount: string
   return [
     ...rows.map((c, i) => ({
       label: c.name,
-      amount: money(shares[i] / 100),
+      amount: money(shares[i] / 100, currency),
     })),
     ...tail,
   ];
 }
 
-const styles = `
+const styles = (logo: string) => `
   @page { size: A4 landscape; margin: 7mm; }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
@@ -228,7 +260,7 @@ const styles = `
   .sheet:last-child { page-break-after: auto; break-after: auto; }
   .copy { padding: 2.4mm 2.6mm; }
   .copy + .copy { border-left: 0.6pt solid ${GREEN}; }
-  .crest { width: 10mm; height: 10mm; margin: 0 auto 1mm; background: url("${LOGO_DATA_URI}") center/contain no-repeat; }
+  .crest { width: 10mm; height: 10mm; margin: 0 auto 1mm; background: url("${esc(logo || LOGO_DATA_URI)}") center/contain no-repeat; }
   .college { text-align: center; color: ${GREEN}; font-weight: 700; text-transform: uppercase; font-size: 7.4pt; line-height: 1.2; }
   .affil { text-align: center; font-size: 5.4pt; color: #222; line-height: 1.4; margin-top: 1mm; }
   .rule { border-top: 0.7pt solid ${GREEN}; margin: 1.6mm 0 2mm; }
@@ -273,8 +305,8 @@ function fullField(label: string, value: string | null | undefined): string {
 }
 
 /** One copy of the challan (identical content, different bottom label). */
-function copyColumn(s: ChallanSnapshot, copyLabel: string): string {
-  const lines = challanLines(s);
+function copyColumn(s: ChallanSnapshot, copyLabel: string, institution: Required<ChallanInstitutionSettings>): string {
+  const lines = challanLines(s, institution.currency);
   const rows = lines
     .map(
       (l) =>
@@ -291,27 +323,26 @@ function copyColumn(s: ChallanSnapshot, copyLabel: string): string {
 
   const totalFee = money(
     (toPaisa(s.amountDue) / 100).toFixed(2),
+    institution.currency,
   );
   const lateFee = toPaisa(s.fineAmount)
-    ? money(s.fineAmount)
+    ? money(s.fineAmount, institution.currency)
     : '';
-  const netPayable = money(s.totalAmount);
+  const netPayable = money(s.totalAmount, institution.currency);
   const bankBranch = [s.bank?.name, s.bank?.branch].filter(Boolean).join(' / ');
   const account = s.accountNumber ?? s.bank?.iban ?? '';
 
   return `<section class="copy">
   <div class="crest"></div>
-  <div class="college">Muhammadan Law College<br>Sahiwal</div>
+  <div class="college">${esc(institution.name)}${institution.address ? `<br>${esc(institution.address)}` : ''}</div>
   <div class="affil">
-    Affiliated with University of the Punjab<br>
-    Approved by The Pakistan Bar Council<br>
-    6-A Stadium Road, Sahiwal | Ph: 040-4221132, 0300-9693059
+    ${[institution.contactPhone, institution.contactEmail, institution.websiteUrl].filter(Boolean).map(esc).join(' | ')}
   </div>
   <div class="rule"></div>
 
   <div class="row">
     ${field('Challan No.', s.voucherNo)}
-    ${field('Issue Date', fmtDate(s.issuedAt))}
+    ${field('Issue Date', fmtDate(s.issuedAt, institution))}
   </div>
   <div class="row">
     ${field('Student Name', s.student?.name)}
@@ -338,14 +369,14 @@ function copyColumn(s: ChallanSnapshot, copyLabel: string): string {
 
   <div class="tot">
     ${field('Total Fee:', totalFee)}
-    ${field('Due Date:', fmtDate(s.dueDate ?? s.installment?.dueDate ?? s.validUntil))}
+    ${field('Due Date:', fmtDate(s.dueDate ?? s.installment?.dueDate ?? s.validUntil, institution))}
   </div>
   <div class="tot">
     ${field('Late Fee (if any):', lateFee)}
     ${field('Net Payable:', netPayable)}
   </div>
 
-  ${fullField('Amount in Words:', amountInWords(s.totalAmount))}
+  ${fullField('Amount in Words:', `${institution.currency} ${amountInWords(s.totalAmount)}`)}
   ${fullField('Bank / Branch:', bankBranch)}
   ${fullField('Account Number:', account)}
 
@@ -362,13 +393,13 @@ function copyColumn(s: ChallanSnapshot, copyLabel: string): string {
 </section>`;
 }
 
-function documentBody(sheets: string, title: string): string {
+function documentBody(sheets: string, title: string, logo: string): string {
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <title>${esc(title)}</title>
-<style>${styles}</style>
+<style>${styles(logo)}</style>
 </head>
 <body>
 ${sheets}
@@ -378,21 +409,28 @@ ${sheets}
 }
 
 /** One A4 landscape page holding the challan's four copies. */
-export function renderChallanHtml(s: ChallanSnapshot): string {
-  const sheet = `<div class="sheet">${COPIES.map((c) => copyColumn(s, c)).join('')}</div>`;
-  return documentBody(sheet, `Fee Challan ${s.voucherNo}`);
+function resolvedSettings(settings?: ChallanInstitutionSettings): Required<ChallanInstitutionSettings> {
+  return { ...DEFAULT_INSTITUTION, ...settings };
+}
+
+export function renderChallanHtml(s: ChallanSnapshot, settings?: ChallanInstitutionSettings): string {
+  const institution = resolvedSettings(settings);
+  const sheet = `<div class="sheet">${COPIES.map((c) => copyColumn(s, c, institution)).join('')}</div>`;
+  return documentBody(sheet, `Fee Challan ${s.voucherNo}`, institution.logo);
 }
 
 /** Bulk print: one page (four copies) per challan. */
 export function renderChallansHtml(
   list: ChallanSnapshot[],
   title = 'Fee Challans',
+  settings?: ChallanInstitutionSettings,
 ): string {
+  const institution = resolvedSettings(settings);
   const sheets = list
     .map(
       (s) =>
-        `<div class="sheet">${COPIES.map((c) => copyColumn(s, c)).join('')}</div>`,
+        `<div class="sheet">${COPIES.map((c) => copyColumn(s, c, institution)).join('')}</div>`,
     )
     .join('\n');
-  return documentBody(sheets, `${title} (${list.length})`);
+  return documentBody(sheets, `${title} (${list.length})`, institution.logo);
 }

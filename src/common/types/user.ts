@@ -1,6 +1,9 @@
 import { User } from '../../generated/prisma/client';
 
-export type SafeUser = Omit<User, 'passwordHash'>;
+export type SafeUser = Omit<
+  User,
+  'passwordHash' | 'failedLoginAttempts' | 'lockedUntil'
+>;
 
 export interface UserResponse {
   id: string;
