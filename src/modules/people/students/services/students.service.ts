@@ -73,8 +73,10 @@ function normalizeName(value: string): string {
   return value
     .trim()
     .toLowerCase()
-    .replace(/(^|[\s'-])(\p{L})/gu, (_, separator: string, letter: string) =>
-      separator + letter.toUpperCase(),
+    .replace(
+      /(^|[\s'-])(\p{L})/gu,
+      (_, separator: string, letter: string) =>
+        separator + letter.toUpperCase(),
     );
 }
 
@@ -91,6 +93,7 @@ export class StudentsService {
   // ── Enroll one student ────────────────────────────────────────────────────
 
   async create(dto: CreateStudentDto, actorId?: string) {
+    const registrationNumber = dto.stdRegNumber.trim().toLowerCase();
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
     const defaultPassword = await this.systemSettings.getValue<string>(
       SETTING_KEYS.studentPassword,
@@ -109,15 +112,15 @@ export class StudentsService {
           tx.student.findFirst({
             where: {
               OR: [
-                { stdRegNumber: dto.stdRegNumber },
+                { stdRegNumber: registrationNumber },
                 ...(dto.cnic ? [{ cnic: dto.cnic }] : []),
               ],
             },
           }),
-          tx.user.findUnique({ where: { username: dto.stdRegNumber } }),
+          tx.user.findUnique({ where: { username: registrationNumber } }),
         ]);
         if (!batch) throw new NotFoundException('Batch not found');
-        if (existingStudent?.stdRegNumber === dto.stdRegNumber)
+        if (existingStudent?.stdRegNumber === registrationNumber)
           throw new ConflictException(
             'Student registration number already exists',
           );
@@ -129,7 +132,7 @@ export class StudentsService {
         // 2. Create user
         const user = await this.userService.create(
           {
-            username: dto.stdRegNumber.toLowerCase(),
+            username: registrationNumber,
             password: defaultPassword,
             roleId: studentRole.id,
             mustChangePassword: await this.systemSettings.getValue<boolean>(
@@ -145,7 +148,7 @@ export class StudentsService {
           data: {
             userId: user.id,
             batchId: dto.batchId,
-            stdRegNumber: dto.stdRegNumber.toUpperCase(),
+            stdRegNumber: registrationNumber,
             firstName: normalizeName(dto.firstName),
             middleName: dto.middleName
               ? normalizeName(dto.middleName)
@@ -607,25 +610,26 @@ export class StudentsService {
       );
     }
 
-    const allBatches = await this.prisma.batch.findMany({
+    const currentBatch = await this.prisma.batch.findFirst({
       where: { status: 'ACTIVE' },
+      orderBy: { createdAt: 'desc' },
       select: { id: true, name: true },
     });
-    const batchByName = new Map(
-      allBatches.map((b) => [b.name.toLowerCase().trim(), b.id]),
-    );
-    const batchById = new Set(allBatches.map((b) => b.id));
-    const allSessions = await this.prisma.academicSession.findMany({
+    if (!currentBatch) {
+      throw new BadRequestException(
+        'No active batch found. Create or activate a batch before importing students',
+      );
+    }
+    const currentSession = await this.prisma.academicSession.findFirst({
       where: { status: 'ACTIVE' },
+      orderBy: { startDate: 'desc' },
       select: { id: true, name: true },
     });
-    const sessionByName = new Map(
-      allSessions.map((session) => [
-        session.name.toLowerCase().trim(),
-        session.id,
-      ]),
-    );
-    const sessionById = new Set(allSessions.map((session) => session.id));
+    if (!currentSession) {
+      throw new BadRequestException(
+        'No active academic session found. Activate a session before importing students',
+      );
+    }
 
     const errors: Array<{
       row: number;
@@ -730,15 +734,10 @@ export class StudentsService {
         return cellToString(row.getCell(col).value);
       };
 
-      const stdRegNumber =
-        getValue('stdregnumber') ?? getValue('registrationnumber');
+      const stdRegNumber = (
+        getValue('stdregnumber') ?? getValue('registrationnumber')
+      )?.trim().toLowerCase() ?? null;
       const firstName = getValue('firstname');
-      const batchName = getValue('batch') ?? getValue('batchname');
-      const batchIdRaw = getValue('batchid');
-      const academicSessionName =
-        getValue('academicsession') ?? getValue('academicsessionname');
-      const academicSessionIdRaw = getValue('academicsessionid');
-      const semesterRaw = getValue('semester') ?? getValue('semesternumber');
       const middleName = getValue('middlename');
       const lastName = getValue('lastname');
       const email = getValue('email');
@@ -773,49 +772,10 @@ export class StudentsService {
         rowErrors.push('Admission Date must use DD-MM-YY format');
       }
 
-      let batchId: string | null = null;
-
-      if (batchIdRaw) {
-        if (!batchById.has(batchIdRaw)) {
-          rowErrors.push('Batch not found');
-        } else {
-          batchId = batchIdRaw;
-        }
-      } else if (batchName) {
-        const found = batchByName.get(batchName.toLowerCase());
-        if (!found) {
-          rowErrors.push('Batch not found');
-        } else {
-          batchId = found;
-        }
-      } else {
-        rowErrors.push('Batch is required');
-      }
-
-      let academicSessionId: string | null = null;
-      if (academicSessionIdRaw) {
-        if (!sessionById.has(academicSessionIdRaw))
-          rowErrors.push('Academic session not found or is not active');
-        else academicSessionId = academicSessionIdRaw;
-      } else if (academicSessionName) {
-        const found = sessionByName.get(
-          academicSessionName.toLowerCase().trim(),
-        );
-        if (!found)
-          rowErrors.push('Academic session not found or is not active');
-        else academicSessionId = found;
-      } else {
-        rowErrors.push('Academic session is required');
-      }
-
-      const semesterNumber = semesterRaw ? Number(semesterRaw) : 1;
-      if (
-        !Number.isInteger(semesterNumber) ||
-        semesterNumber < 1 ||
-        semesterNumber > 12
-      ) {
-        rowErrors.push('Semester must be a whole number from 1 to 12');
-      }
+      // Batch and semester are not part of the template: every row enrolls
+      // into the current active batch at semester 1.
+      const batchId = currentBatch.id;
+      const semesterNumber = 1;
 
       if (
         gender &&
@@ -897,7 +857,7 @@ export class StudentsService {
           const student = await tx.student.create({
             data: {
               userId: user.id,
-              batchId: batchId!,
+              batchId: batchId,
               stdRegNumber: stdRegNumber!,
               firstName: normalizeName(firstName!),
               middleName: middleName ? normalizeName(middleName) : undefined,
@@ -924,8 +884,8 @@ export class StudentsService {
           await this.studentAcademicRecordService.createRecord(
             {
               studentId: student.id,
-              batchId: batchId!,
-              academicSessionId: academicSessionId!,
+              batchId: batchId,
+              academicSessionId: currentSession.id,
               semesterNumber,
             },
             tx,
@@ -958,24 +918,7 @@ export class StudentsService {
   // ── Download Template ───────────────────────────────────────────────────────
 
   async getBulkTemplate(): Promise<Buffer> {
-    const [batches, sessions] = await Promise.all([
-      this.prisma.batch.findMany({
-        where: { status: 'ACTIVE' },
-        orderBy: { createdAt: 'desc' },
-        select: { id: true, name: true },
-      }),
-      this.prisma.academicSession.findMany({
-        where: { status: 'ACTIVE' },
-        orderBy: { startDate: 'desc' },
-        select: { id: true, name: true },
-      }),
-    ]);
-    return buildStudentBulkTemplate({
-      batches,
-      sessions,
-      defaultBatchId: batches[0]?.id,
-      activeSessionId: sessions[0]?.id,
-    });
+    return buildStudentBulkTemplate();
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
