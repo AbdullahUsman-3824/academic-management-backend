@@ -812,7 +812,7 @@ export class EnrollmentsService {
                   firstName: true,
                   middleName: true,
                   lastName: true,
-                  employeeNumber: true,
+                  user: { select: { username: true } },
                 },
               },
               batchCourseAssignment: {
@@ -863,7 +863,7 @@ export class EnrollmentsService {
           creditHours: course.creditHours,
           faculty: {
             id: allocation.faculty.id,
-            employeeNumber: allocation.faculty.employeeNumber,
+            username: allocation.faculty.user.username,
             name: [
               allocation.faculty.firstName,
               allocation.faculty.middleName,
@@ -1085,7 +1085,7 @@ export class EnrollmentsService {
                   id: true,
                   firstName: true,
                   lastName: true,
-                  employeeNumber: true,
+                  user: { select: { username: true } },
                 },
               },
             },
@@ -1220,7 +1220,7 @@ export class EnrollmentsService {
             firstName: true,
             middleName: true,
             lastName: true,
-            employeeNumber: true,
+            user: { select: { username: true } },
           },
         },
         batchCourseAssignment: {
@@ -1329,7 +1329,7 @@ export class EnrollmentsService {
         course: allocation.batchCourseAssignment.course,
         faculty: {
           id: allocation.faculty.id,
-          employeeNumber: allocation.faculty.employeeNumber,
+          username: allocation.faculty.user.username,
           name: [
             allocation.faculty.firstName,
             allocation.faculty.middleName,

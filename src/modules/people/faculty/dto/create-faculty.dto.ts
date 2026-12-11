@@ -5,16 +5,10 @@ import {
   IsEmail,
   IsDateString,
   IsEnum,
-  MinLength,
 } from 'class-validator';
 import { Gender } from '../enums/faculty-status.enum';
 
 export class CreateFacultyDto {
-  @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  employeeNumber?: string;
-
   @IsString()
   @IsNotEmpty()
   firstName!: string;

@@ -223,7 +223,7 @@ export class AllocationsService {
       where: { status: this.facultyStatusActive },
       select: {
         id: true,
-        employeeNumber: true,
+        user: { select: { username: true } },
         firstName: true,
         middleName: true,
         lastName: true,
@@ -244,7 +244,7 @@ export class AllocationsService {
     });
     return faculties.map((faculty) => ({
       id: faculty.id,
-      employeeNumber: faculty.employeeNumber,
+      username: faculty.user.username,
       name: this.buildFullName(
         faculty.firstName,
         faculty.middleName,
@@ -328,7 +328,7 @@ export class AllocationsService {
                 firstName: true,
                 middleName: true,
                 lastName: true,
-                employeeNumber: true,
+                user: { select: { username: true } },
               },
             },
           },
@@ -363,7 +363,7 @@ export class AllocationsService {
               allocation.faculty.middleName,
               allocation.faculty.lastName,
             ),
-            employeeNumber: allocation.faculty.employeeNumber,
+            username: allocation.faculty.user.username,
           },
         })),
       });

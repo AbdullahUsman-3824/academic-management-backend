@@ -34,6 +34,17 @@ export class FacultyController {
     return { success: true, data };
   }
 
+  @Get('username-preview')
+  @RequirePermissions(PERMISSIONS.FACULTY_CREATE)
+  async previewUsername(
+    @Query('firstName') firstName: string,
+    @Query('lastName') lastName?: string,
+    @Query('username') username?: string,
+  ) {
+    const data = await this.facultyService.previewUsername(firstName ?? '', lastName, username);
+    return { success: true, data };
+  }
+
   // Get All Faculty
   @Get()
   @RequirePermissions(PERMISSIONS.FACULTY_READ)

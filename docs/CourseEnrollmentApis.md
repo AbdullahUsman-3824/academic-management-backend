@@ -128,7 +128,7 @@ response are allocation-wide and are not affected by these filters.
     },
     "faculty": {
       "id": "9c9e6679-7425-40de-944b-e07fc1f90ae7",
-      "employeeNumber": "EMP001",
+      "username": "firstname.lastname",
       "name": "Dr. Jane Smith"
     },
     "section": {

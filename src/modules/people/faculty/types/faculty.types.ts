@@ -1,6 +1,6 @@
 export interface FacultyListItem {
   id: string;
-  employeeNumber: string;
+  username: string;
   firstName: string;
   middleName?: string | null;
   lastName?: string | null;
@@ -13,7 +13,7 @@ export interface FacultyListItem {
   createdAt: Date;
 }
 
-export interface FacultyDetail extends FacultyListItem {
+export interface FacultyDetail extends Omit<FacultyListItem, 'username'> {
   dateOfBirth?: Date | null;
   gender?: string | null;
   cnic?: string | null;

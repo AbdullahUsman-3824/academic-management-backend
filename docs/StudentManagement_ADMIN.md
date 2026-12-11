@@ -781,7 +781,7 @@ or `enrolledAt`; `sortOrder` accepts `asc` or `desc`.
       "creditHours": 3,
       "faculty": {
         "id": "9c9e6679-7425-40de-944b-e07fc1f90ae7",
-        "employeeNumber": "EMP001",
+        "username": "firstname.lastname",
         "name": "Dr. Jane Smith"
       },
       "section": {

@@ -25,6 +25,29 @@ import type {
 import { SystemSettingsService } from '../../../system-settings/system-settings.service';
 import { SETTING_KEYS } from '../../../system-settings/settings.registry';
 
+const normalizeUsernamePart = (value: string) =>
+  value
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s.]/g, '')
+    .trim()
+    .replace(/[\s.]+/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+
+const facultyUsernameBase = (firstName: string, lastName?: string | null) => {
+  const parts = [
+    normalizeUsernamePart(firstName),
+    normalizeUsernamePart(lastName ?? ''),
+  ].filter(Boolean);
+  const base = parts.join('.');
+  if (!base)
+    throw new BadRequestException(
+      'A username could not be generated from the faculty name',
+    );
+  return base;
+};
+
 @Injectable()
 export class FacultyService {
   constructor(
@@ -36,10 +59,8 @@ export class FacultyService {
 
   async create(dto: CreateFacultyDto): Promise<FacultyDetail> {
     const facultyRole = await this.roleService.findByName(ROLES.FACULTY);
-    const [defaultPassword, automaticNumbers, numberPrefix, changePassword] = await Promise.all([
+    const [defaultPassword, changePassword] = await Promise.all([
       this.systemSettings.getValue<string>(SETTING_KEYS.facultyPassword),
-      this.systemSettings.getValue<boolean>(SETTING_KEYS.autoEmployeeNumber),
-      this.systemSettings.getValue<string>(SETTING_KEYS.employeePrefix),
       this.systemSettings.getValue<boolean>(SETTING_KEYS.firstPasswordChange),
     ]);
     if (!dto.password && !defaultPassword) {
@@ -47,50 +68,20 @@ export class FacultyService {
         'Configure a default faculty password in System Settings when no password is provided',
       );
     }
-    if (!dto.employeeNumber && !automaticNumbers) {
-      throw new BadRequestException('Employee number is required while automatic employee number generation is disabled');
-    }
-
     return this.prisma.$transaction(async (tx) => {
-      let employeeNumber = dto.employeeNumber?.trim();
-      if (!employeeNumber && automaticNumbers) {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`employee-number:${numberPrefix}`}))`;
-        const existingNumbers = await tx.faculty.findMany({ where: { employeeNumber: { startsWith: numberPrefix } }, select: { employeeNumber: true } });
-        const maxSequence = existingNumbers.reduce((max, item) => {
-          const suffix = item.employeeNumber.slice(numberPrefix.length);
-          return /^\d+$/.test(suffix) ? Math.max(max, Number(suffix)) : max;
-        }, 0);
-        employeeNumber = `${numberPrefix}${String(maxSequence + 1).padStart(4, '0')}`;
-      }
-      const normalizedEmployeeNumber = employeeNumber!.toUpperCase();
-      const normalizedUsername = (
-      dto.username || normalizedEmployeeNumber
-      ).toLowerCase();
+      const usernameBase =
+        normalizeUsernamePart(dto.username ?? '') ||
+        facultyUsernameBase(dto.firstName, dto.lastName);
+      const usernameFamily = usernameBase.replace(/\.\d+$/, '');
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`faculty-username:${usernameFamily}`}))`;
+      const normalizedUsername = await this.availableUsername(usernameBase, tx);
 
-      // 1. Check for existing records
       const [existingFaculty, existingUser] = await Promise.all([
-        tx.faculty.findFirst({
-          where: {
-            OR: [
-              { employeeNumber: normalizedEmployeeNumber },
-              ...(dto.cnic ? [{ cnic: dto.cnic }] : []),
-            ],
-          },
-        }),
-        tx.user.findUnique({
-          where: {
-            username: normalizedUsername,
-          },
-        }),
+        dto.cnic ? tx.faculty.findUnique({ where: { cnic: dto.cnic } }) : null,
+        tx.user.findUnique({ where: { username: normalizedUsername } }),
       ]);
 
-      if (existingFaculty?.employeeNumber === normalizedEmployeeNumber) {
-        throw new ConflictException(
-          `Faculty with employee number ${normalizedEmployeeNumber} already exists`,
-        );
-      }
-
-      if (existingFaculty?.cnic === dto.cnic) {
+      if (existingFaculty) {
         throw new ConflictException(`CNIC ${dto.cnic} is already registered`);
       }
 
@@ -104,7 +95,7 @@ export class FacultyService {
       const user = await this.userService.create(
         {
           username: normalizedUsername,
-          password: dto.password || defaultPassword!,
+          password: dto.password || defaultPassword,
           roleId: facultyRole.id,
           mustChangePassword: changePassword,
         },
@@ -114,7 +105,6 @@ export class FacultyService {
       const faculty = await tx.faculty.create({
         data: {
           userId: user.id,
-          employeeNumber: normalizedEmployeeNumber,
           firstName: dto.firstName,
           middleName: dto.middleName,
           lastName: dto.lastName,
@@ -167,11 +157,11 @@ export class FacultyService {
 
     if (search) {
       where.OR = [
-        { employeeNumber: { contains: search, mode: 'insensitive' } },
         { firstName: { contains: search, mode: 'insensitive' } },
         { lastName: { contains: search, mode: 'insensitive' } },
         { email: { contains: search, mode: 'insensitive' } },
         { cnic: { contains: search, mode: 'insensitive' } },
+        { user: { username: { contains: search, mode: 'insensitive' } } },
       ];
     }
 
@@ -183,7 +173,7 @@ export class FacultyService {
         orderBy: { createdAt: 'desc' },
         select: {
           id: true,
-          employeeNumber: true,
+          user: { select: { username: true } },
           firstName: true,
           middleName: true,
           lastName: true,
@@ -200,7 +190,10 @@ export class FacultyService {
     ]);
 
     return {
-      data: data,
+      data: data.map(({ user, ...faculty }) => ({
+        ...faculty,
+        username: user.username,
+      })),
       meta: {
         page,
         limit,
@@ -208,6 +201,31 @@ export class FacultyService {
         totalPages: Math.ceil(total / limit),
       },
     };
+  }
+
+  async previewUsername(
+    firstName: string,
+    lastName?: string,
+    customUsername?: string,
+  ) {
+    const base =
+      normalizeUsernamePart(customUsername ?? '') ||
+      facultyUsernameBase(firstName, lastName);
+    return { username: await this.availableUsername(base, this.prisma) };
+  }
+
+  private async availableUsername(base: string, client: any): Promise<string> {
+    const existing = await client.user.findMany({
+      where: { username: { startsWith: base } },
+      select: { username: true },
+    });
+    const used = new Set<string>(
+      existing.map((user: { username: string }) => user.username),
+    );
+    if (!used.has(base)) return base;
+    let suffix = 2;
+    while (used.has(`${base}.${suffix}`)) suffix += 1;
+    return `${base}.${suffix}`;
   }
 
   async findOne(id: string): Promise<FacultyDetail> {
@@ -382,7 +400,7 @@ export class FacultyService {
             id: true,
             firstName: true,
             lastName: true,
-            employeeNumber: true,
+            user: { select: { username: true } },
           },
         },
       },

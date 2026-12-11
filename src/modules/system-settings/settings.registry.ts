@@ -1,8 +1,6 @@
 export const SETTING_KEYS = {
   studentPassword: 'student.defaultPassword',
   facultyPassword: 'faculty.defaultPassword',
-  autoEmployeeNumber: 'faculty.autoGenerateEmployeeNumber',
-  employeePrefix: 'faculty.employeeNumberPrefix',
   programDuration: 'academic.defaultProgramDuration',
   sectionCapacity: 'academic.defaultSectionCapacity',
   allocationLimit: 'allocation.maxPerFacultyPerSession',
@@ -31,8 +29,6 @@ export type SettingDefinition = { key: SettingKey; category: string; description
 export const SETTINGS: SettingDefinition[] = [
   { key: SETTING_KEYS.studentPassword, category: 'student', description: 'Initial password for newly created student accounts', defaultValue: '', type: 'string', secret: true },
   { key: SETTING_KEYS.facultyPassword, category: 'faculty', description: 'Initial password for newly created faculty accounts', defaultValue: '', type: 'string', secret: true },
-  { key: SETTING_KEYS.autoEmployeeNumber, category: 'faculty', description: 'Generate an employee number when one is omitted', defaultValue: false, type: 'boolean' },
-  { key: SETTING_KEYS.employeePrefix, category: 'faculty', description: 'Prefix for generated employee numbers', defaultValue: 'EMP', type: 'string' },
   { key: SETTING_KEYS.programDuration, category: 'academic', description: 'Default program duration in years', defaultValue: 5, type: 'number', min: 1 },
   { key: SETTING_KEYS.sectionCapacity, category: 'academic', description: 'Default batch section capacity', defaultValue: 100, type: 'number', min: 1 },
   { key: SETTING_KEYS.allocationLimit, category: 'allocation', description: 'Maximum active regular allocations per faculty per session', defaultValue: 8, type: 'number', min: 1 },

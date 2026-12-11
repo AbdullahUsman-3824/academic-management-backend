@@ -31,7 +31,6 @@ export class SystemSettingsService {
     if (key === 'institution.dateFormat' && !['DD-MM-YYYY', 'MM-DD-YYYY', 'YYYY-MM-DD'].includes(value as string)) throw new BadRequestException('Date format must be DD-MM-YYYY, MM-DD-YYYY or YYYY-MM-DD');
     if (key === 'institution.currency' && !/^[A-Z]{3}$/.test(value as string)) throw new BadRequestException('Currency must be a three-letter ISO currency code');
     if (key === 'institution.logo') throw new BadRequestException('Institution logo cannot be changed until shared file storage is available');
-    if (key === 'faculty.employeeNumberPrefix' && !(value as string).trim()) throw new BadRequestException('Employee number prefix cannot be empty');
     if (definition.secret && (value as string).length < 8) throw new BadRequestException('Default account password must contain at least 8 characters');
     return definition;
   }
