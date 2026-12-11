@@ -35,6 +35,7 @@ import { VouchersController } from '../../modules/finance/vouchers/vouchers.cont
 import { PaymentsController } from '../../modules/finance/payments/payments.controller';
 import { StudentFeesController } from '../../modules/finance/student-fees/student-fees.controller';
 import { ReportsController } from '../../modules/finance/reports/reports.controller';
+import { InitializationController } from '../../modules/initialization/controllers/initialization.controller';
 
 const CONTROLLERS = [
   AppController,
@@ -60,6 +61,7 @@ const CONTROLLERS = [
   PaymentsController,
   StudentFeesController,
   ReportsController,
+  InitializationController,
 ] as const;
 
 /**

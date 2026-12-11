@@ -186,6 +186,12 @@ export const PERMISSIONS = {
   AUDIT_LOG_READ: 'audit_log:read',
   SYSTEM_SETTINGS_READ: 'system_settings:read',
   SYSTEM_SETTINGS_UPDATE: 'system_settings:update',
+
+  // =====================================================
+  // First-time Institutional Initialization
+  // =====================================================
+  INITIALIZATION_READ: 'initialization:read',
+  INITIALIZATION_MANAGE: 'initialization:manage',
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];

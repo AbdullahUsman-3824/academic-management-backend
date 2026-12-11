@@ -1,0 +1,33 @@
+// First-time institutional data initialization.
+// One run holds the uploaded datasets, the last validation report and the
+// import outcome. The run is the single source of truth for the one-time
+// initialization check exposed to the admin portal.
+
+enum InitializationStatus {
+  IN_PROGRESS
+  READY
+  RUNNING
+  FAILED
+  COMPLETED
+}
+
+model InitializationRun {
+  id             String               @id @default(uuid()) @db.Uuid
+  status         InitializationStatus @default(IN_PROGRESS)
+  activeStep     String               @default("academic") @map("active_step")
+  datasets       Json?
+  validation     Json?
+  importResult   Json?                @map("import_result")
+  progress       Json?
+  academic       Json?
+  skipped        String[]             @default([])
+  startedById    String?              @map("started_by_id") @db.Uuid
+  lastError      String?              @map("last_error")
+  startedAt      DateTime             @default(now()) @map("started_at")
+  validatedAt    DateTime?            @map("validated_at")
+  completedAt    DateTime?            @map("completed_at")
+  createdAt      DateTime             @default(now()) @map("created_at")
+  updatedAt      DateTime?            @updatedAt @map("updated_at")
+
+  @@map("initialization_runs")
+}
