@@ -14,7 +14,7 @@ describe('SystemSettingsService', () => {
       findMany: jest.fn(async () => [...rows.values()]),
     },
     systemSettingAudit: { create: jest.fn(async () => ({})), findMany: jest.fn(async () => []) },
-    $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+    $transaction: jest.fn(async (callback: (client: unknown) => unknown) => callback(tx)),
   };
 
   let service: SystemSettingsService;

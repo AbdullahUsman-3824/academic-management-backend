@@ -36,6 +36,10 @@ import { PaymentsController } from '../../modules/finance/payments/payments.cont
 import { StudentFeesController } from '../../modules/finance/student-fees/student-fees.controller';
 import { ReportsController } from '../../modules/finance/reports/reports.controller';
 import { InitializationController } from '../../modules/initialization/controllers/initialization.controller';
+import { AdminDashboardController } from '../../modules/academic/controllers/admin-dashboard.controller';
+import { ResultsController } from '../../modules/courses-management/results/results.controller';
+import { SystemSettingsController } from '../../modules/system-settings/system-settings.controller';
+import { RoleController } from '../../modules/user/role/role.controller';
 
 const CONTROLLERS = [
   AppController,
@@ -62,6 +66,10 @@ const CONTROLLERS = [
   StudentFeesController,
   ReportsController,
   InitializationController,
+  AdminDashboardController,
+  ResultsController,
+  SystemSettingsController,
+  RoleController,
 ] as const;
 
 /**
@@ -71,6 +79,8 @@ const CONTROLLERS = [
 const PUBLIC_ALLOWLIST = new Set([
   'AuthController.login',
   'AppController.getHello',
+  // Institution name/logo for the login screen and printed documents.
+  'SystemSettingsController.institutionConfig',
 ]);
 
 /**
@@ -139,6 +149,37 @@ describe('Route security policy', () => {
         !AUTH_ONLY_ALLOWLIST.has(h.id),
     );
     expect(open.map((h) => h.id)).toEqual([]);
+  });
+
+  it('covers every controller in the application', () => {
+    // A controller missing from CONTROLLERS would silently escape the checks
+    // above, so discover them from disk and require each one to be listed.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require('fs') as typeof import('fs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const path = require('path') as typeof import('path');
+    const root = path.resolve(__dirname, '../..');
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== 'generated') walk(full);
+        } else if (entry.name.endsWith('.controller.ts')) {
+          files.push(full);
+        }
+      }
+    };
+    walk(root);
+
+    const declared = files.flatMap((file) =>
+      [...fs.readFileSync(file, 'utf8').matchAll(
+        /@Controller\([^)]*\)[\s\S]*?export class (\w+)/g,
+      )].map((match) => match[1]),
+    );
+    const registered = new Set<string>(CONTROLLERS.map((c) => c.name));
+    expect(declared.length).toBeGreaterThan(0);
+    expect(declared.filter((name) => !registered.has(name))).toEqual([]);
   });
 
   it('marks @Public() ONLY on the approved allowlist', () => {

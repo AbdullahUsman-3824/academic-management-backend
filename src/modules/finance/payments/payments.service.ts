@@ -29,6 +29,16 @@ function deriveStatus(
   return FeeRecordStatus.PARTIAL;
 }
 
+/**
+ * Row-lock the fee record for the rest of the transaction. Every balance
+ * change (record, verify, reverse) reads paidAmount and writes it back, so
+ * concurrent payments on one fee record must run one at a time or an update
+ * is lost. Always take this lock before touching a payment row.
+ */
+async function lockFeeRecord(tx: Tx, studentFeeRecordId: string) {
+  await tx.$executeRaw`SELECT 1 FROM "student_fee_records" WHERE "id" = ${studentFeeRecordId}::uuid FOR UPDATE`;
+}
+
 @Injectable()
 export class PaymentsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -42,6 +52,7 @@ export class PaymentsService {
     const receivedByName = await this.actorName(actorId);
 
     return this.prisma.$transaction(async (tx) => {
+      await lockFeeRecord(tx, dto.studentFeeRecordId);
       const record = await tx.studentFeeRecord.findUnique({
         where: { id: dto.studentFeeRecordId },
         include: { installments: true },
@@ -388,8 +399,10 @@ export class PaymentsService {
         );
       }
 
+      await lockFeeRecord(tx, payment.studentFeeRecordId);
+
       const now = new Date();
-      const auditFields: Prisma.PaymentRecordUncheckedUpdateInput =
+      const auditFields: Prisma.PaymentRecordUncheckedUpdateManyInput =
         to === PaymentStatus.VERIFIED
           ? { verifiedById: actorId ?? null, verifiedAt: now }
           : to === PaymentStatus.REJECTED
@@ -404,9 +417,19 @@ export class PaymentsService {
                 reversalReason: reason?.trim() || null,
               };
 
-      const updated = await tx.paymentRecord.update({
-        where: { id },
+      // Claim the transition only if the payment is still in `from`, so two
+      // concurrent verify/reverse calls cannot both settle the same payment.
+      const claimed = await tx.paymentRecord.updateMany({
+        where: { id, status: from },
         data: { status: to, ...auditFields },
+      });
+      if (claimed.count !== 1) {
+        throw new BadRequestException(
+          `Cannot ${action} this payment: it was changed by another request`,
+        );
+      }
+      const updated = await tx.paymentRecord.findUniqueOrThrow({
+        where: { id },
       });
 
       if (sign) await this.settle(tx, updated, sign);

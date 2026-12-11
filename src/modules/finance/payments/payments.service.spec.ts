@@ -26,9 +26,14 @@ function buildPrisma(opts: {
   record?: ReturnType<typeof recordFixture>;
   payment?: Record<string, unknown> | null;
   voucher?: Record<string, unknown> | null;
+  // Rows matched by the conditional status claim; 0 simulates a concurrent
+  // request that already moved the payment out of its expected status.
+  claimCount?: number;
 } = {}) {
   const rec = opts.record ?? recordFixture();
+  let claimedData: Record<string, unknown> = {};
   const tx = {
+    $executeRaw: jest.fn(() => 1),
     studentFeeRecord: {
       findUnique: jest.fn(() => rec),
       update: jest.fn(({ data }: { data: Record<string, unknown> }) => ({
@@ -52,9 +57,14 @@ function buildPrisma(opts: {
         ...data,
       })),
       findUnique: jest.fn(() => opts.payment ?? null),
-      update: jest.fn(({ data }: { data: Record<string, unknown> }) => ({
+      updateMany: jest.fn(({ data }: { data: Record<string, unknown> }) => {
+        const count = opts.claimCount ?? 1;
+        if (count === 1) claimedData = data;
+        return { count };
+      }),
+      findUniqueOrThrow: jest.fn(() => ({
         ...(opts.payment ?? {}),
-        ...data,
+        ...claimedData,
       })),
     },
     auditLog: { create: jest.fn(({ data }: { data: unknown }) => data) },
@@ -167,9 +177,11 @@ describe('PaymentsService transitions', () => {
 
     await service.reverse('pay-1', 'admin-1');
 
-    const payArg = tx.paymentRecord.update.mock.calls[0][0] as {
+    const payArg = tx.paymentRecord.updateMany.mock.calls[0][0] as {
+      where: { id: string; status: string };
       data: { status: string };
     };
+    expect(payArg.where).toEqual({ id: 'pay-1', status: 'VERIFIED' });
     expect(payArg.data.status).toBe('REVERSED');
     const instArg = tx.feeInstallment.update.mock.calls[0][0] as {
       data: { status: string; paidAmount: string };
@@ -193,6 +205,86 @@ describe('PaymentsService transitions', () => {
 
     await expect(service.verify('pay-1', 'finance-1')).rejects.toBeInstanceOf(
       BadRequestException,
+    );
+  });
+
+  it('does not settle twice when a concurrent request already verified the payment', async () => {
+    // Both requests read PENDING; the second loses the conditional claim.
+    const { prisma, tx } = buildPrisma({
+      payment: {
+        id: 'pay-1',
+        studentFeeRecordId: 'rec-1',
+        installmentId: 'inst-1',
+        voucherId: null,
+        amount: 1000,
+        status: 'PENDING',
+      },
+      claimCount: 0,
+    });
+    const service = new PaymentsService(prisma);
+
+    await expect(service.verify('pay-1', 'finance-1')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(tx.paymentRecord.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'pay-1', status: 'PENDING' } }),
+    );
+    expect(tx.feeInstallment.update).not.toHaveBeenCalled();
+    expect(tx.studentFeeRecord.update).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('locks the fee record before claiming the payment transition', async () => {
+    const { prisma, tx } = buildPrisma({
+      payment: {
+        id: 'pay-1',
+        studentFeeRecordId: 'rec-1',
+        installmentId: 'inst-1',
+        voucherId: null,
+        amount: 1000,
+        status: 'PENDING',
+      },
+    });
+    const service = new PaymentsService(prisma);
+
+    await service.verify('pay-1', 'finance-1');
+
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    const [sql, id] = tx.$executeRaw.mock.calls[0] as unknown as [
+      TemplateStringsArray,
+      string,
+    ];
+    expect(sql.join('?')).toMatch(/FROM "student_fee_records".*FOR UPDATE/);
+    expect(id).toBe('rec-1');
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.paymentRecord.updateMany.mock.invocationCallOrder[0],
+    );
+  });
+});
+
+describe('PaymentsService.record concurrency', () => {
+  it('locks the fee record before reading its balance', async () => {
+    const { prisma, tx } = buildPrisma();
+    const service = new PaymentsService(prisma);
+
+    await service.record(
+      {
+        studentFeeRecordId: 'rec-1',
+        installmentId: 'inst-1',
+        amount: 500,
+        method: 'CASH',
+        paidAt: '2026-12-01T00:00:00.000Z',
+      } as never,
+      'finance-1',
+    );
+
+    const [, id] = tx.$executeRaw.mock.calls[0] as unknown as [
+      TemplateStringsArray,
+      string,
+    ];
+    expect(id).toBe('rec-1');
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.studentFeeRecord.findUnique.mock.invocationCallOrder[0],
     );
   });
 });
