@@ -3,6 +3,7 @@ import { PrismaService } from '../../../../database/prisma.service';
 import { StudentAcademicRecordService } from '../../../academic/services/student-academic-record.service';
 import { RoleService } from '../../../user/role/role.service';
 import { UserService } from '../../../user/user.service';
+import { SystemSettingsService } from '../../../system-settings/system-settings.service';
 import { StudentsService } from './students.service';
 
 function buildService(overrides: {
@@ -24,11 +25,74 @@ function buildService(overrides: {
     {} as unknown as UserService,
     {} as unknown as RoleService,
     {} as unknown as StudentAcademicRecordService,
+    {} as unknown as SystemSettingsService,
   );
   return { service, prisma };
 }
 
 describe('StudentsService', () => {
+  it('normalizes student names and email when creating a student', async () => {
+    const tx = {
+      batch: { findUnique: jest.fn().mockResolvedValue({ id: 'batch-1' }) },
+      student: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn(
+          (_args: { data: Record<string, unknown> }) =>
+            Promise.resolve({
+              id: 'student-1',
+              createdAt: new Date('2026-01-01T00:00:00.000Z'),
+            }),
+        ),
+      },
+      user: { findUnique: jest.fn().mockResolvedValue(null) },
+    };
+    const prisma = {
+      $transaction: jest.fn(
+        (callback: (transaction: unknown) => Promise<unknown>) =>
+          callback(tx),
+      ),
+    };
+    const service = new StudentsService(
+      prisma as unknown as PrismaService,
+      {
+        create: jest.fn().mockResolvedValue({ id: 'user-1' }),
+      } as unknown as UserService,
+      {
+        findByName: jest.fn().mockResolvedValue({ id: 'role-1' }),
+      } as unknown as RoleService,
+      {
+        createRecord: jest.fn().mockResolvedValue(undefined),
+      } as unknown as StudentAcademicRecordService,
+      {
+        getValue: jest
+          .fn()
+          .mockResolvedValueOnce('temporary-password')
+          .mockResolvedValueOnce(true),
+      } as unknown as SystemSettingsService,
+    );
+
+    await service.create({
+      batchId: 'batch-1',
+      stdRegNumber: '2026-CS-001',
+      firstName: ' jOHN ',
+      cnic: '12345-1234567-1',
+      middleName: 'mARY-jANE',
+      lastName: 'dOE',
+      email: 'STUDENT@EXAMPLE.COM',
+      guardianName: "jANE o'NEIL",
+      city: 'nEW yORK',
+    });
+
+    expect(tx.student.create.mock.calls[0][0].data).toMatchObject({
+      firstName: 'John',
+      middleName: 'Mary-Jane',
+      lastName: 'Doe',
+      email: 'student@example.com',
+      guardianName: "Jane O'Neil",
+      city: 'New York',
+    });
+  });
+
   it('returns only IDs, full names, and registration numbers for options', async () => {
     const students = [
       {
@@ -49,6 +113,7 @@ describe('StudentsService', () => {
       {} as unknown as UserService,
       {} as unknown as RoleService,
       {} as unknown as StudentAcademicRecordService,
+      {} as unknown as SystemSettingsService,
     );
 
     await expect(service.listOptions()).resolves.toEqual([

@@ -40,6 +40,7 @@ import type { CellValue } from 'exceljs';
 import ExcelJS from 'exceljs';
 import { SystemSettingsService } from '../../../system-settings/system-settings.service';
 import { SETTING_KEYS } from '../../../system-settings/settings.registry';
+import { buildStudentBulkTemplate } from './student-bulk-template.builder';
 
 const latestRecordSelect = {
   orderBy: { academicSession: { startDate: 'desc' } },
@@ -68,6 +69,15 @@ type StudentDetailRow = Prisma.StudentGetPayload<{
   include: typeof detailInclude;
 }>;
 
+function normalizeName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/(^|[\s'-])(\p{L})/gu, (_, separator: string, letter: string) =>
+      separator + letter.toUpperCase(),
+    );
+}
+
 @Injectable()
 export class StudentsService {
   constructor(
@@ -82,9 +92,13 @@ export class StudentsService {
 
   async create(dto: CreateStudentDto, actorId?: string) {
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
-    const defaultPassword = await this.systemSettings.getValue<string>(SETTING_KEYS.studentPassword);
+    const defaultPassword = await this.systemSettings.getValue<string>(
+      SETTING_KEYS.studentPassword,
+    );
     if (!defaultPassword) {
-      throw new BadRequestException('Configure a default student password in System Settings before creating students');
+      throw new BadRequestException(
+        'Configure a default student password in System Settings before creating students',
+      );
     }
 
     return this.prisma.$transaction(
@@ -118,7 +132,10 @@ export class StudentsService {
             username: dto.stdRegNumber.toLowerCase(),
             password: defaultPassword,
             roleId: studentRole.id,
-            mustChangePassword: await this.systemSettings.getValue<boolean>(SETTING_KEYS.firstPasswordChange, tx),
+            mustChangePassword: await this.systemSettings.getValue<boolean>(
+              SETTING_KEYS.firstPasswordChange,
+              tx,
+            ),
           },
           tx,
         );
@@ -129,10 +146,12 @@ export class StudentsService {
             userId: user.id,
             batchId: dto.batchId,
             stdRegNumber: dto.stdRegNumber.toUpperCase(),
-            firstName: dto.firstName,
-            middleName: dto.middleName,
-            lastName: dto.lastName,
-            email: dto.email,
+            firstName: normalizeName(dto.firstName),
+            middleName: dto.middleName
+              ? normalizeName(dto.middleName)
+              : undefined,
+            lastName: dto.lastName ? normalizeName(dto.lastName) : undefined,
+            email: dto.email?.toLowerCase(),
             dateOfBirth: dto.dateOfBirth
               ? new Date(dto.dateOfBirth)
               : undefined,
@@ -141,8 +160,10 @@ export class StudentsService {
             profileImageUrl: dto.profileImageUrl,
             phone: dto.phone,
             address: dto.address,
-            city: dto.city,
-            guardianName: dto.guardianName,
+            city: dto.city ? normalizeName(dto.city) : undefined,
+            guardianName: dto.guardianName
+              ? normalizeName(dto.guardianName)
+              : undefined,
             guardianRelation: dto.guardianRelation,
             guardianPhone: dto.guardianPhone,
             guardianCnic: dto.guardianCnic,
@@ -425,64 +446,69 @@ export class StudentsService {
   // ── Update profile ────────────────────────────────────────────────────────
 
   async update(id: string, dto: UpdateStudentDto): Promise<StudentDetail> {
-    return await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.student.findUnique({
-        where: { id },
-        select: { id: true, cnic: true },
-      });
-      if (!existing) throw new NotFoundException('Student not found');
-
-      if (dto.batchId) {
-        const batch = await tx.batch.findUnique({ where: { id: dto.batchId } });
-        if (!batch) throw new NotFoundException('Batch not found');
-      }
-
-      if (dto.cnic && dto.cnic !== existing.cnic) {
-        const conflict = await tx.student.findFirst({
-          where: { cnic: dto.cnic, id: { not: id } },
-          select: { id: true },
+    return await this.prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.student.findUnique({
+          where: { id },
+          select: { id: true, cnic: true },
         });
-        if (conflict) throw new ConflictException('CNIC already exists');
-      }
-      const student = await tx.student.update({
-        where: { id },
-        data: {
-          ...(dto.batchId !== undefined && { batchId: dto.batchId }),
-          ...(dto.firstName !== undefined && { firstName: dto.firstName }),
-          ...(dto.middleName !== undefined && { middleName: dto.middleName }),
-          ...(dto.lastName !== undefined && { lastName: dto.lastName }),
-          ...(dto.email !== undefined && { email: dto.email }),
-          ...(dto.dateOfBirth !== undefined && {
-            dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : null,
-          }),
-          ...(dto.gender !== undefined && { gender: dto.gender }),
-          ...(dto.cnic !== undefined && { cnic: dto.cnic }),
-          ...(dto.profileImageUrl !== undefined && {
-            profileImageUrl: dto.profileImageUrl,
-          }),
-          ...(dto.phone !== undefined && { phone: dto.phone }),
-          ...(dto.address !== undefined && { address: dto.address }),
-          ...(dto.city !== undefined && { city: dto.city }),
-          ...(dto.guardianName !== undefined && {
-            guardianName: dto.guardianName,
-          }),
-          ...(dto.guardianRelation !== undefined && {
-            guardianRelation: dto.guardianRelation,
-          }),
-          ...(dto.guardianPhone !== undefined && {
-            guardianPhone: dto.guardianPhone,
-          }),
-          ...(dto.guardianCnic !== undefined && {
-            guardianCnic: dto.guardianCnic,
-          }),
-          ...(dto.admissionDate !== undefined && {
-            admissionDate: new Date(dto.admissionDate),
-          }),
-        },
-        include: detailInclude,
-      });
-      return this.toDetail(student);
-    }, { maxWait: 10_000, timeout: 30_000 });
+        if (!existing) throw new NotFoundException('Student not found');
+
+        if (dto.batchId) {
+          const batch = await tx.batch.findUnique({
+            where: { id: dto.batchId },
+          });
+          if (!batch) throw new NotFoundException('Batch not found');
+        }
+
+        if (dto.cnic && dto.cnic !== existing.cnic) {
+          const conflict = await tx.student.findFirst({
+            where: { cnic: dto.cnic, id: { not: id } },
+            select: { id: true },
+          });
+          if (conflict) throw new ConflictException('CNIC already exists');
+        }
+        const student = await tx.student.update({
+          where: { id },
+          data: {
+            ...(dto.batchId !== undefined && { batchId: dto.batchId }),
+            ...(dto.firstName !== undefined && { firstName: dto.firstName }),
+            ...(dto.middleName !== undefined && { middleName: dto.middleName }),
+            ...(dto.lastName !== undefined && { lastName: dto.lastName }),
+            ...(dto.email !== undefined && { email: dto.email }),
+            ...(dto.dateOfBirth !== undefined && {
+              dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : null,
+            }),
+            ...(dto.gender !== undefined && { gender: dto.gender }),
+            ...(dto.cnic !== undefined && { cnic: dto.cnic }),
+            ...(dto.profileImageUrl !== undefined && {
+              profileImageUrl: dto.profileImageUrl,
+            }),
+            ...(dto.phone !== undefined && { phone: dto.phone }),
+            ...(dto.address !== undefined && { address: dto.address }),
+            ...(dto.city !== undefined && { city: dto.city }),
+            ...(dto.guardianName !== undefined && {
+              guardianName: dto.guardianName,
+            }),
+            ...(dto.guardianRelation !== undefined && {
+              guardianRelation: dto.guardianRelation,
+            }),
+            ...(dto.guardianPhone !== undefined && {
+              guardianPhone: dto.guardianPhone,
+            }),
+            ...(dto.guardianCnic !== undefined && {
+              guardianCnic: dto.guardianCnic,
+            }),
+            ...(dto.admissionDate !== undefined && {
+              admissionDate: new Date(dto.admissionDate),
+            }),
+          },
+          include: detailInclude,
+        });
+        return this.toDetail(student);
+      },
+      { maxWait: 10_000, timeout: 30_000 },
+    );
   }
 
   // ── Status only ───────────────────────────────────────────────────────────
@@ -552,31 +578,54 @@ export class StudentsService {
     const headerRow = worksheet.getRow(1);
 
     headerRow.eachCell((cell, colNumber) => {
-      const key = cellToString(cell.value)?.toLowerCase() ?? '';
+      const key =
+        cellToString(cell.value)
+          ?.toLowerCase()
+          .replace(/[^a-z0-9]/g, '') ?? '';
       if (key) headers[key] = colNumber;
     });
 
-    const requiredHeaders = ['stdregnumber', 'firstname'];
-    for (const h of requiredHeaders) {
-      if (!headers[h]) {
-        throw new BadRequestException(`Missing required column: ${h}`);
+    const hasRegistrationHeader =
+      headers['stdregnumber'] || headers['registrationnumber'];
+    for (const [label, present] of [
+      ['Registration Number', hasRegistrationHeader],
+      ['First Name', headers['firstname']],
+    ] as const) {
+      if (!present) {
+        throw new BadRequestException(`Missing required column: ${label}`);
       }
     }
 
     // Pre-load once
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
-    const defaultPassword = await this.systemSettings.getValue<string>(SETTING_KEYS.studentPassword);
+    const defaultPassword = await this.systemSettings.getValue<string>(
+      SETTING_KEYS.studentPassword,
+    );
     if (!defaultPassword) {
-      throw new BadRequestException('Configure a default student password in System Settings before importing students');
+      throw new BadRequestException(
+        'Configure a default student password in System Settings before importing students',
+      );
     }
 
     const allBatches = await this.prisma.batch.findMany({
+      where: { status: 'ACTIVE' },
       select: { id: true, name: true },
     });
     const batchByName = new Map(
       allBatches.map((b) => [b.name.toLowerCase().trim(), b.id]),
     );
     const batchById = new Set(allBatches.map((b) => b.id));
+    const allSessions = await this.prisma.academicSession.findMany({
+      where: { status: 'ACTIVE' },
+      select: { id: true, name: true },
+    });
+    const sessionByName = new Map(
+      allSessions.map((session) => [
+        session.name.toLowerCase().trim(),
+        session.id,
+      ]),
+    );
+    const sessionById = new Set(allSessions.map((session) => session.id));
 
     const errors: Array<{
       row: number;
@@ -626,16 +675,51 @@ export class StudentsService {
       return null;
     }
 
+    function parseBulkDate(value: string | null): Date | null {
+      if (!value) return null;
+      const dmy = /^(\d{2})-(\d{2})-(\d{2})$/.exec(value);
+      if (dmy) {
+        const day = Number(dmy[1]);
+        const month = Number(dmy[2]);
+        const year = 2000 + Number(dmy[3]);
+        const date = new Date(Date.UTC(year, month - 1, day));
+        return date.getUTCFullYear() === year &&
+          date.getUTCMonth() === month - 1 &&
+          date.getUTCDate() === day
+          ? date
+          : null;
+      }
+
+      // Continue accepting ISO dates from older templates.
+      if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        const date = new Date(`${value}T00:00:00.000Z`);
+        return !Number.isNaN(date.getTime()) &&
+          date.toISOString().slice(0, 10) === value
+          ? date
+          : null;
+      }
+      return null;
+    }
+
     for (let rowNumber = 2; rowNumber <= worksheet.rowCount; rowNumber++) {
       const row = worksheet.getRow(rowNumber);
 
       // Safe empty check
-      const values = Array.isArray(row.values) ? row.values : [];
-      const isEmpty = values.every((v) => {
-        if (v === null || v === undefined) return true;
-        if (typeof v === 'object') return false; // formula / rich text etc.
-        return String(v).trim() === '';
-      });
+      const selectionHeaders = new Set([
+        'batch',
+        'batchname',
+        'batchid',
+        'academicsession',
+        'academicsessionname',
+        'academicsessionid',
+        'semester',
+        'semesternumber',
+      ]);
+      const isEmpty = Object.entries(headers)
+        .filter(([header]) => !selectionHeaders.has(header))
+        .every(
+          ([, column]) => cellToString(row.getCell(column).value) === null,
+        );
       if (isEmpty) continue;
 
       totalRows++;
@@ -646,14 +730,22 @@ export class StudentsService {
         return cellToString(row.getCell(col).value);
       };
 
-      const stdRegNumber = getValue('stdregnumber');
+      const stdRegNumber =
+        getValue('stdregnumber') ?? getValue('registrationnumber');
       const firstName = getValue('firstname');
-      const batchName = getValue('batchname');
+      const batchName = getValue('batch') ?? getValue('batchname');
       const batchIdRaw = getValue('batchid');
+      const academicSessionName =
+        getValue('academicsession') ?? getValue('academicsessionname');
+      const academicSessionIdRaw = getValue('academicsessionid');
+      const semesterRaw = getValue('semester') ?? getValue('semesternumber');
       const middleName = getValue('middlename');
       const lastName = getValue('lastname');
       const email = getValue('email');
-      const dateOfBirth = getValue('dateofbirth');
+      const dateOfBirth =
+        getValue('dateofbirth') ??
+        getValue('dateofbirthddmmyy') ??
+        getValue('dateofbirthyyyymmdd');
       const gender = getValue('gender');
       const cnic = getValue('cnic');
       const phone = getValue('phone');
@@ -663,12 +755,23 @@ export class StudentsService {
       const guardianRelation = getValue('guardianrelation');
       const guardianPhone = getValue('guardianphone');
       const guardianCnic = getValue('guardiancnic');
-      const admissionDate = getValue('admissiondate');
+      const admissionDate =
+        getValue('admissiondate') ??
+        getValue('admissiondateddmmyy') ??
+        getValue('admissiondateyyyymmdd');
 
       const rowErrors: string[] = [];
 
       if (!stdRegNumber) rowErrors.push('stdRegNumber is required');
       if (!firstName) rowErrors.push('firstName is required');
+      const dateOfBirthDate = parseBulkDate(dateOfBirth);
+      const admissionDateValue = parseBulkDate(admissionDate);
+      if (dateOfBirth && !dateOfBirthDate) {
+        rowErrors.push('Date of Birth must use DD-MM-YY format');
+      }
+      if (admissionDate && !admissionDateValue) {
+        rowErrors.push('Admission Date must use DD-MM-YY format');
+      }
 
       let batchId: string | null = null;
 
@@ -686,7 +789,32 @@ export class StudentsService {
           batchId = found;
         }
       } else {
-        rowErrors.push('Either batchName or batchId is required');
+        rowErrors.push('Batch is required');
+      }
+
+      let academicSessionId: string | null = null;
+      if (academicSessionIdRaw) {
+        if (!sessionById.has(academicSessionIdRaw))
+          rowErrors.push('Academic session not found or is not active');
+        else academicSessionId = academicSessionIdRaw;
+      } else if (academicSessionName) {
+        const found = sessionByName.get(
+          academicSessionName.toLowerCase().trim(),
+        );
+        if (!found)
+          rowErrors.push('Academic session not found or is not active');
+        else academicSessionId = found;
+      } else {
+        rowErrors.push('Academic session is required');
+      }
+
+      const semesterNumber = semesterRaw ? Number(semesterRaw) : 1;
+      if (
+        !Number.isInteger(semesterNumber) ||
+        semesterNumber < 1 ||
+        semesterNumber > 12
+      ) {
+        rowErrors.push('Semester must be a whole number from 1 to 12');
       }
 
       if (
@@ -758,38 +886,50 @@ export class StudentsService {
               username: stdRegNumber!,
               password: defaultPassword,
               roleId: studentRole.id,
-              mustChangePassword: await this.systemSettings.getValue<boolean>(SETTING_KEYS.firstPasswordChange, tx),
+              mustChangePassword: await this.systemSettings.getValue<boolean>(
+                SETTING_KEYS.firstPasswordChange,
+                tx,
+              ),
             },
             tx,
           );
 
-          await tx.student.create({
+          const student = await tx.student.create({
             data: {
               userId: user.id,
               batchId: batchId!,
               stdRegNumber: stdRegNumber!,
-              firstName: firstName!,
-              middleName: middleName ?? undefined,
-              lastName: lastName ?? undefined,
-              email: email ?? undefined,
-              dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : undefined,
+              firstName: normalizeName(firstName!),
+              middleName: middleName ? normalizeName(middleName) : undefined,
+              lastName: lastName ? normalizeName(lastName) : undefined,
+              email: email?.toLowerCase(),
+              dateOfBirth: dateOfBirthDate ?? undefined,
               gender: gender
                 ? (gender.toLowerCase() as 'male' | 'female' | 'other')
                 : undefined,
               cnic: cnic ?? undefined,
               phone: phone ?? undefined,
               address: address ?? undefined,
-              city: city ?? undefined,
-              guardianName: guardianName ?? undefined,
+              city: city ? normalizeName(city) : undefined,
+              guardianName: guardianName
+                ? normalizeName(guardianName)
+                : undefined,
               guardianRelation: guardianRelation ?? undefined,
               guardianPhone: guardianPhone ?? undefined,
               guardianCnic: guardianCnic ?? undefined,
-              admissionDate: admissionDate
-                ? new Date(admissionDate)
-                : new Date(),
+              admissionDate: admissionDateValue ?? new Date(),
               status: StudentStatus.ACTIVE,
             },
           });
+          await this.studentAcademicRecordService.createRecord(
+            {
+              studentId: student.id,
+              batchId: batchId!,
+              academicSessionId: academicSessionId!,
+              semesterNumber,
+            },
+            tx,
+          );
         });
 
         successCount++;
@@ -818,94 +958,24 @@ export class StudentsService {
   // ── Download Template ───────────────────────────────────────────────────────
 
   async getBulkTemplate(): Promise<Buffer> {
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Students');
-
-    // Headers (exact names from target doc)
-    const headers = [
-      'stdRegNumber',
-      'firstName',
-      'batchName',
-      'batchId',
-      'middleName',
-      'lastName',
-      'email',
-      'dateOfBirth',
-      'gender',
-      'cnic',
-      'phone',
-      'address',
-      'city',
-      'guardianName',
-      'guardianRelation',
-      'guardianPhone',
-      'guardianCnic',
-      'admissionDate',
-    ];
-
-    sheet.addRow(headers);
-
-    // Style header
-    const headerRow = sheet.getRow(1);
-    headerRow.font = { bold: true };
-    headerRow.eachCell((cell) => {
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FFE0E0E0' },
-      };
-    });
-
-    // Example rows
-    sheet.addRow([
-      'SP26-CS-001',
-      'Ali',
-      'SP26',
-      '',
-      'Ahmed',
-      'Khan',
-      'ali.khan@example.com',
-      '2007-04-15',
-      'male',
-      '35202-1234567-1',
-      '03001234567',
-      'House 12, Street 5',
-      'Lahore',
-      'Muhammad Khan',
-      'Father',
-      '03009876543',
-      '35202-7654321-9',
-      '2026-09-12',
+    const [batches, sessions] = await Promise.all([
+      this.prisma.batch.findMany({
+        where: { status: 'ACTIVE' },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, name: true },
+      }),
+      this.prisma.academicSession.findMany({
+        where: { status: 'ACTIVE' },
+        orderBy: { startDate: 'desc' },
+        select: { id: true, name: true },
+      }),
     ]);
-
-    sheet.addRow([
-      'SP26-CS-002',
-      'Sara',
-      'SP26',
-      '',
-      '',
-      'Ahmed',
-      'sara.ahmed@example.com',
-      '2008-01-20',
-      'female',
-      '',
-      '03009876543',
-      '',
-      'Karachi',
-      '',
-      '',
-      '',
-      '',
-      '',
-    ]);
-
-    // Auto-width
-    sheet.columns.forEach((col) => {
-      col.width = 18;
+    return buildStudentBulkTemplate({
+      batches,
+      sessions,
+      defaultBatchId: batches[0]?.id,
+      activeSessionId: sessions[0]?.id,
     });
-
-    const buffer = await workbook.xlsx.writeBuffer();
-    return Buffer.from(buffer);
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1178,8 +1248,7 @@ export class StudentsService {
           finalizedAt:
             courses.reduce<Date | null>(
               (latest, course) =>
-                course.finalizedAt &&
-                (!latest || course.finalizedAt > latest)
+                course.finalizedAt && (!latest || course.finalizedAt > latest)
                   ? course.finalizedAt
                   : latest,
               null,

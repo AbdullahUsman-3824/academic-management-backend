@@ -519,28 +519,29 @@ file → students.xlsx
 
 ### Excel Column Format
 
-| Column Name        | Required | Notes / Example                 |
-| ------------------ | -------- | ------------------------------- |
-| `stdRegNumber`     | Yes      | SP26-CS-001                     |
-| `firstName`        | Yes      | Ali                             |
-| `batchName`        | Yes*     | SP26 (preferred over batchId)   |
-| `batchId`          | Yes*     | UUID (alternative to batchName) |
-| `middleName`       | No       | Ahmed                           |
-| `lastName`         | No       | Khan                            |
-| `email`            | No       | ali.khan@example.com            |
-| `dateOfBirth`      | No       | 2007-04-15 (YYYY-MM-DD)         |
-| `gender`           | No       | male / female / other           |
-| `cnic`             | No       | 35202-1234567-1                 |
-| `phone`            | No       | 03001234567                     |
-| `address`          | No       | House 12, Street 5              |
-| `city`             | No       | Lahore                          |
-| `guardianName`     | No       | Muhammad Khan                   |
-| `guardianRelation` | No       | Father                          |
-| `guardianPhone`    | No       | 03009876543                     |
-| `guardianCnic`     | No       | 35202-7654321-9                 |
-| `admissionDate`    | No       | 2026-09-12 (defaults to today)  |
+The downloaded workbook uses friendly column titles. Columns marked `*` are mandatory: Registration Number, First Name, Batch, and Academic Session. Batch and academic session are dropdowns, defaulting to the first active batch in registration form order and the active session. Hidden `batchId` and `academicSessionId` columns carry their IDs. Semester defaults to 1 and accepts 1–12; section is assigned automatically. Gender is a dropdown. Enter dates as text in `DD-MM-YY` format (for example, `15-04-07`). Two-digit years are interpreted as 2000–2099.
 
-> *Either `batchName` or `batchId` must be provided. `batchName` is recommended for better usability.
+| Visible column            | Required | Backend field                       |
+| ------------------------- | -------- | ----------------------------------- |
+| Registration Number *     | Yes      | `stdRegNumber`                      |
+| First Name *              | Yes      | `firstName`                         |
+| Middle Name               | No       | `middleName`                        |
+| Last Name                 | No       | `lastName`                          |
+| Batch *                   | Yes      | `batchId` (hidden)                  |
+| Academic Session *        | Yes      | `academicSessionId` (hidden)        |
+| Semester                  | No       | `semesterNumber` (defaults to 1)    |
+| Email                     | No       | `email`                             |
+| Date of Birth (DD-MM-YY)  | No       | `dateOfBirth`                       |
+| Gender                    | No       | `gender`                            |
+| CNIC                      | No       | `cnic`                              |
+| Phone                     | No       | `phone`                             |
+| Address                   | No       | `address`                           |
+| City                      | No       | `city`                              |
+| Guardian Name             | No       | `guardianName`                      |
+| Guardian Relation         | No       | `guardianRelation`                  |
+| Guardian Phone            | No       | `guardianPhone`                     |
+| Guardian CNIC             | No       | `guardianCnic`                      |
+| Admission Date (DD-MM-YY) | No       | `admissionDate` (defaults to today) |
 
 ### Processing Rules
 
@@ -548,7 +549,7 @@ file → students.xlsx
 - Maximum recommended rows: 300–500.
 - Maximum file size: 5 MB.
 - Empty rows are ignored.
-- Each valid student is created in its own transaction (partial success is allowed).
+- Each student and their initial academic record are created in one transaction (partial success is allowed).
 - Duplicate `stdRegNumber` or `cnic` → row is skipped and reported as error.
 - Same default password is used for all students.
 - Username is always set to `stdRegNumber`.
@@ -592,7 +593,7 @@ file → students.xlsx
 
 ### `GET /api/students/bulk/template`
 
-Returns a ready-to-use Excel template with correct headers and a few example rows.
+Returns a blank Excel template with friendly headers, required-field markers, dropdown validation, date format hints, and hidden batch/session IDs. The batch and active session are preselected; semester defaults to 1.
 
 ### Request
 
