@@ -26,4 +26,13 @@ export class QueryStudentsDto {
   @IsOptional()
   @IsUUID()
   batchId?: string;
+
+  // Filter via the student's academic records (used by finance pickers).
+  @IsOptional()
+  @IsUUID()
+  sectionId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  semesterId?: string;
 }

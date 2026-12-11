@@ -6,10 +6,16 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { SectionService } from './section.service';
-import { EnrollmentsService } from '../../coursesManagement/enrollments/service/enrollments.service';
-import { Prisma } from '../../../generated/prisma/client';
+import { EnrollmentsService } from '../../courses-management/enrollments/services/enrollments.service';
+import {
+  Prisma,
+  AcademicSessionStatus,
+  CourseAllocationStatus,
+  BatchStatus,
+  StudentAcademicRecordStatus,
+} from '../../../generated/prisma/client';
 
-type Db = PrismaService | Prisma.TransactionClient;
+type Db = Prisma.TransactionClient;
 
 export interface CreateStudentAcademicRecordDto {
   studentId: string;
@@ -27,14 +33,16 @@ export class StudentAcademicRecordService {
     private readonly enrollmentsService: EnrollmentsService,
   ) {}
 
-  // ─────────────────────────────────────────────
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
   // Create academic record for a student
-  // ─────────────────────────────────────────────
   async createRecord(
     dto: CreateStudentAcademicRecordDto,
     client: Db = this.prisma,
   ) {
-    const { studentId, batchId, sectionId } = dto;
+    const { studentId, sectionId } = dto;
 
     let academicSessionId = dto.academicSessionId;
     const semesterNumber = dto.semesterNumber ?? 1;
@@ -47,24 +55,25 @@ export class StudentAcademicRecordService {
     // Student exists?
     const student = await client.student.findUnique({
       where: { id: studentId },
-      select: { id: true },
+      select: { id: true, batchId: true },
     });
     if (!student) throw new NotFoundException('Student not found');
+    const batchId = student.batchId;
 
     // Batch exists + active?
     const batch = await client.batch.findUnique({
       where: { id: batchId },
-      select: { id: true, status: true },
+      select: { id: true, status: true, sectionCapacity: true },
     });
     if (!batch) throw new NotFoundException('Batch not found');
-    if (batch.status !== 'ACTIVE') {
+    if (batch.status !== BatchStatus.ACTIVE) {
       throw new BadRequestException('Batch is not active');
     }
 
     // ── Resolve Academic Session ───────────────
     if (!academicSessionId) {
       const activeSession = await client.academicSession.findFirst({
-        where: { status: 'ACTIVE' },
+        where: { status: AcademicSessionStatus.ACTIVE },
         select: { id: true },
         orderBy: { startDate: 'desc' },
       });
@@ -78,10 +87,15 @@ export class StudentAcademicRecordService {
     } else {
       const session = await client.academicSession.findUnique({
         where: { id: academicSessionId },
-        select: { id: true },
+        select: { id: true, name: true, status: true },
       });
       if (!session) {
         throw new NotFoundException('Academic session not found');
+      }
+      if (session.status !== AcademicSessionStatus.ACTIVE) {
+        throw new BadRequestException(
+          `Cannot enroll a student into session "${session.name}" because it is ${session.status}. Only the active session can accept new academic records.`,
+        );
       }
     }
 
@@ -102,10 +116,14 @@ export class StudentAcademicRecordService {
     }
 
     // ── Get the section (auto-create "A" if needed) ──
+    if (batch.sectionCapacity !== null) {
+      await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`batch-capacity:${batchId}`}))`;
+    }
     const suggested = await this.sectionService.suggestSection(
       batchId,
       sectionId,
       client,
+      batch.sectionCapacity ?? undefined,
     );
 
     // ── Create the record ──────────────────────
@@ -113,7 +131,7 @@ export class StudentAcademicRecordService {
       // Resolve semester ID from semester number
       const semester = await client.semester.findUnique({
         where: { number: semesterNumber },
-        select: { id: true },
+        select: { id: true, number: true },
       });
 
       if (!semester) {
@@ -125,12 +143,10 @@ export class StudentAcademicRecordService {
       const record = await client.studentAcademicRecord.create({
         data: {
           studentId,
-          batchId,
           academicSessionId,
-          semesterNumber,
-          semesterId: semester.id, // ADD: Required field
+          semesterId: semester.id,
           sectionId: suggested.id,
-          status: 'ENROLLED',
+          status: StudentAcademicRecordStatus.ENROLLED,
         },
         include: {
           section: {
@@ -139,65 +155,50 @@ export class StudentAcademicRecordService {
           academicSession: {
             select: { id: true, name: true },
           },
+          semester: {
+            select: { id: true, number: true },
+          },
         },
       });
 
-      // ── AUTO-ENROLL in batch courses ──────────
-      let enrollmentResult: {
-        created: Array<{
-          courseId: string;
-          courseCode: string;
-          courseName: string;
-          creditHours: number;
-        }>;
-        skipped: number;
-        errors: Array<{ courseId: string; error: string }>;
-      } = {
-        created: [],
-        skipped: 0,
-        errors: [],
-      };
-
-      try {
-        console.log(
-          `[AUTO-ENROLL] Starting for student ${studentId}, batch ${batchId}, semester ${semesterNumber}`,
-        );
-        enrollmentResult = await this.enrollmentsService.autoEnrollInBatchCourses(
-          record.id,
-          batchId,
-          semesterNumber,
-          client,
-        );
-        console.log(
-          `[AUTO-ENROLL] Complete: ${enrollmentResult.created.length} courses enrolled, ${enrollmentResult.skipped} skipped, ${enrollmentResult.errors.length} errors`,
-        );
-      } catch (enrollError: any) {
-        console.error('[AUTO-ENROLL] Failed:', enrollError.message);
-        // Don't fail the student creation if enrollment fails
-        enrollmentResult.errors.push({
-          courseId: 'SYSTEM',
-          error: enrollError.message,
-        });
-      }
+      const allocations = await client.courseAllocation.findMany({
+        where: {
+          sectionId: record.sectionId,
+          academicSessionId: record.academicSessionId,
+          status: CourseAllocationStatus.ACTIVE,
+          batchCourseAssignment: { semesterId: record.semesterId },
+        },
+        select: { id: true },
+      });
+      const enrollmentSummary = await this.enrollmentsService.createEnrollments(
+        [record.id],
+        allocations.map((allocation) => allocation.id),
+        client,
+      );
 
       return {
         message: 'Student academic record created successfully',
         record: {
           id: record.id,
           studentId: record.studentId,
-          batchId: record.batchId,
+          batchId,
           academicSessionId: record.academicSessionId,
-          semesterNumber: record.semesterNumber,
+          semesterNumber: record.semester.number,
           sectionId: record.sectionId,
           sectionName: record.section?.name,
           status: record.status,
           sectionReason: suggested.reason,
         },
         enrollment: {
-          coursesEnrolled: enrollmentResult.created.length,
-          coursesSkipped: enrollmentResult.skipped,
-          errors: enrollmentResult.errors,
-          details: enrollmentResult.created,
+          coursesEnrolled: enrollmentSummary.created,
+          coursesSkipped:
+            enrollmentSummary.alreadyExisting +
+            enrollmentSummary.skippedCreditLimit.length,
+          errors: [],
+          details: [],
+          totalCombinations: enrollmentSummary.totalCombinations,
+          alreadyExisting: enrollmentSummary.alreadyExisting,
+          skippedCreditLimit: enrollmentSummary.skippedCreditLimit,
         },
       };
     } catch (e) {

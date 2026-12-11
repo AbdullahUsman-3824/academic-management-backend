@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { DatabaseModule } from './database/database.module';
@@ -6,17 +7,19 @@ import { AuthModule } from './modules/auth/auth.module';
 import { UserModule } from './modules/user/user.module';
 import { StudentsModule } from './modules/people/students/students.module';
 import { FacultyModule } from './modules/people/faculty/faculty.module';
-import { CoursesModule } from './modules/coursesManagement/courses/courses.module';
-import { EnrollmentsModule } from './modules/coursesManagement/enrollments/enrollments.module';
-import { AllocationsModule } from './modules/coursesManagement/allocations/allocations.module';
-import { SemesterCoursesModule } from './modules/coursesManagement/semester-courses/semester-courses.module';
-import { BatchCourseAssignmentsModule } from './modules/coursesManagement/batch-courses/batch-course-assignments.module';
-import { CategoriesModule } from './modules/assessments/categories/categories.module';
-import { AssessmentsModule } from './modules/assessments/assessments/assessments.module';
-import { MarksModule } from './modules/assessments/marks/marks.module';
-import { ResultsModule } from './modules/assessments/results/results.module';
-import { GradeScalesModule } from './modules/assessments/grade-scales/grade-scales.module';
+import { CoursesModule } from './modules/courses-management/courses/courses.module';
+import { EnrollmentsModule } from './modules/courses-management/enrollments/enrollments.module';
+import { AllocationsModule } from './modules/courses-management/allocations/allocations.module';
+import { BatchCurriculumModule } from './modules/courses-management/batch-curriculum/batch-curriculum.module';
+import { AssessmentsModule } from './modules/courses-management/assessments/assessments.module';
 import { AcademicModule } from './modules/academic/academic.module';
+import { ResultsModule } from './modules/courses-management/results/results.module';
+import { FinanceModule } from './modules/finance/finance.module';
+import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
+import { PermissionsGuard } from './common/guards/permissions.guard';
+import { CsrfGuard } from './common/guards/csrf.guard';
+import { SystemSettingsModule } from './modules/system-settings/system-settings.module';
+import { InitializationModule } from './modules/initialization/initialization.module';
 
 @Module({
   imports: [
@@ -28,16 +31,20 @@ import { AcademicModule } from './modules/academic/academic.module';
     CoursesModule,
     EnrollmentsModule,
     AllocationsModule,
-    SemesterCoursesModule,
-    BatchCourseAssignmentsModule,
-    CategoriesModule,
+    BatchCurriculumModule,
     AssessmentsModule,
-    MarksModule,
-    ResultsModule,
-    GradeScalesModule,
     AcademicModule,
+    ResultsModule,
+    FinanceModule,
+    SystemSettingsModule,
+    InitializationModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: CsrfGuard },
+    { provide: APP_GUARD, useClass: PermissionsGuard },
+  ],
 })
 export class AppModule {}

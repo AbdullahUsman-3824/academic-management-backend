@@ -6,6 +6,10 @@ import { Permission } from '../../../generated/prisma/client.js';
 export class PermissionService {
   constructor(private readonly prisma: PrismaService) {}
 
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
   async findAll(): Promise<Permission[]> {
     return this.prisma.permission.findMany({ orderBy: { name: 'asc' } });
   }

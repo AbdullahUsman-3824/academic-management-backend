@@ -1,0 +1,349 @@
+import { BadRequestException } from '@nestjs/common';
+import { PrismaService } from '../../../database/prisma.service';
+import { VouchersService } from './vouchers.service';
+
+function makeRecord(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'rec-1',
+    status: 'PENDING',
+    dueDate: new Date('2027-01-10T00:00:00.000Z'),
+    netAmount: '1000.00',
+    paidAmount: '0.00',
+    graceDays: 0,
+    dailyFineAmount: '100.00',
+    fineCap: null,
+    componentsSnapshot: [
+      { name: 'Tuition', amount: 800 },
+      { name: 'Exam', amount: 200 },
+    ],
+    student: {
+      firstName: 'Ali',
+      middleName: null,
+      lastName: 'Raza',
+      stdRegNumber: 'MLC-123',
+      batch: { name: 'Fall 2024' },
+    },
+    batchFeePlan: {
+      id: 'plan-1',
+      name: null,
+      semester: { number: 3 },
+      academicSession: { name: 'Fall 2027' },
+    },
+    installments: [
+      {
+        id: 'inst-1',
+        sequence: 1,
+        amount: '500.00',
+        paidAmount: '0.00',
+        status: 'PENDING',
+        dueDate: new Date('2027-01-10T00:00:00.000Z'),
+        fineAmount: '0.00',
+      },
+      {
+        id: 'inst-2',
+        sequence: 2,
+        amount: '500.00',
+        paidAmount: '0.00',
+        status: 'PENDING',
+        dueDate: new Date('2027-02-10T00:00:00.000Z'),
+        fineAmount: '0.00',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function buildPrisma(opts: {
+  record?: unknown;
+  records?: unknown[];
+  voucher?: unknown;
+  liveVouchers?: unknown[];
+  latestVoucherNo?: string;
+} = {}) {
+  const tx = {
+    feeVoucher: {
+      create: jest.fn(({ data }: { data: Record<string, unknown> }) => ({
+        id: 'v-1',
+        ...data,
+      })),
+      update: jest.fn(({ data }: { data: Record<string, unknown> }) => ({
+        id: 'v-1',
+        ...data,
+      })),
+    },
+    feeInstallment: {
+      update: jest.fn(({ data }: { data: unknown }) => data),
+    },
+    studentFeeRecord: {
+      update: jest.fn(({ data }: { data: unknown }) => data),
+    },
+    auditLog: { create: jest.fn(({ data }: { data: unknown }) => data) },
+  };
+
+  const prisma = {
+    studentFeeRecord: {
+      findUnique: jest.fn(() =>
+        'record' in opts ? opts.record : makeRecord(),
+      ),
+      findMany: jest.fn(() =>
+        Promise.resolve('records' in opts ? opts.records : [makeRecord()]),
+      ),
+    },
+    user: {
+      findUnique: jest.fn(() => ({ username: 'finance' })),
+    },
+    feeVoucher: {
+      findUnique: jest.fn(() => ('voucher' in opts ? opts.voucher : null)),
+      findFirst: jest.fn(
+        (args?: { where?: { voucherNo?: unknown } }) =>
+          args?.where?.voucherNo && opts.latestVoucherNo
+            ? { voucherNo: opts.latestVoucherNo }
+            : null,
+      ),
+      findMany: jest.fn(() => Promise.resolve(opts.liveVouchers ?? [])),
+      createMany: jest.fn(() => Promise.resolve({ count: 0 })),
+      updateMany: jest.fn(() => Promise.resolve({ count: 0 })),
+    },
+    $transaction: jest.fn(
+      (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
+    ),
+    auditLog: { create: jest.fn(({ data }: { data: unknown }) => data) },
+  };
+
+  return { prisma: prisma as unknown as PrismaService, tx };
+}
+
+describe('VouchersService.issue', () => {
+  it('issues a full-balance challan with a frozen snapshot', async () => {
+    const { prisma, tx } = buildPrisma({
+      latestVoucherNo: 'LAW-2027-0000005',
+    });
+    const service = new VouchersService(prisma);
+
+    await service.issue(
+      {
+        studentFeeRecordId: 'rec-1',
+        dueDate: '2027-01-15',
+      },
+      'finance-1',
+    );
+
+    const data = tx.feeVoucher.create.mock.calls[0][0].data;
+    expect(data.amountDue).toBe('1000.00');
+    expect(data.totalAmount).toBe('1000.00');
+    expect(data.type).toBe('FULL');
+    expect(data.status).toBe('ISSUED');
+    expect(data.issuedById).toBe('finance-1');
+    expect(data.voucherNo).toBe('LAW-2027-0000006');
+    expect(data.dueDate).toEqual(new Date('2027-01-15'));
+    expect(
+      (data.snapshotJson as { components: unknown[] }).components,
+    ).toHaveLength(2);
+    expect(tx.auditLog.create).toHaveBeenCalled();
+  });
+
+  it('issues an installment challan for the remaining amount', async () => {
+    const { prisma, tx } = buildPrisma();
+    const service = new VouchersService(prisma);
+
+    await service.issue(
+      {
+        studentFeeRecordId: 'rec-1',
+        installmentId: 'inst-1',
+        dueDate: '2027-01-15',
+        fineAmount: 50,
+      },
+      'finance-1',
+    );
+
+    const data = tx.feeVoucher.create.mock.calls[0][0].data;
+    expect(data.installmentId).toBe('inst-1');
+    expect(data.type).toBe('INSTALLMENT');
+    expect(data.amountDue).toBe('500.00');
+    expect(data.fineAmount).toBe('50.00');
+    expect(data.totalAmount).toBe('550.00');
+  });
+
+  it('rejects when nothing is due', async () => {
+    const { prisma } = buildPrisma({
+      record: makeRecord({ netAmount: '1000.00', paidAmount: '1000.00' }),
+    });
+    const service = new VouchersService(prisma);
+
+    await expect(
+      service.issue(
+        {
+          studentFeeRecordId: 'rec-1',
+          dueDate: '2027-01-15',
+        },
+        'finance-1',
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('VouchersService.reissue', () => {
+  it('refuses to reissue a PAID challan', async () => {
+    const { prisma } = buildPrisma({
+      voucher: {
+        id: 'v-1',
+        status: 'PAID',
+        studentFeeRecordId: 'rec-1',
+        installmentId: null,
+        fineAmount: '0.00',
+        dueDate: new Date('2027-01-10T00:00:00.000Z'),
+      },
+    });
+    const service = new VouchersService(prisma);
+
+    await expect(
+      service.reissue(
+        'v-1',
+        { dueDate: '2027-02-15' },
+        'finance-1',
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('creates a chained voucher and marks the original REISSUED', async () => {
+    const { prisma, tx } = buildPrisma({
+      voucher: {
+        id: 'v-1',
+        status: 'EXPIRED',
+        studentFeeRecordId: 'rec-1',
+        installmentId: null,
+        fineAmount: '0.00',
+        dueDate: new Date('2027-01-10T00:00:00.000Z'),
+        bankName: null,
+        bankBranch: null,
+        iban: null,
+        paymentChannel: null,
+      },
+    });
+    const service = new VouchersService(prisma);
+
+    await service.reissue(
+      'v-1',
+      { dueDate: '2027-02-15', includeFine: false },
+      'finance-1',
+    );
+
+    const created = tx.feeVoucher.create.mock.calls[0][0].data;
+    expect(created.reissuedFromId).toBe('v-1');
+    expect(created.status).toBe('ISSUED');
+    expect(created.dueDate).toEqual(new Date('2027-02-15'));
+    expect(tx.feeVoucher.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'v-1' },
+        data: { status: 'REISSUED' },
+      }),
+    );
+  });
+});
+
+describe('VouchersService.issueForRecords', () => {
+  it('issues only the current installment and numbers it after the highest used number', async () => {
+    const { prisma } = buildPrisma({
+      records: [
+        makeRecord({
+          studentId: 'stu-1',
+          installmentCount: 2,
+          fineAmount: '0.00',
+        }),
+      ],
+      latestVoucherNo: 'LAW-2027-0000121',
+    });
+    const service = new VouchersService(prisma);
+
+    const res = await service.issueForRecords(['rec-1'], new Date('2027-01-15'), 'finance-1');
+
+    expect(res.issued).toBe(1);
+    const createMany = (
+      prisma.feeVoucher as unknown as { createMany: jest.Mock }
+    ).createMany;
+    const rows = createMany.mock.calls[0][0].data as Array<{
+      installmentId: string | null;
+      voucherNo: string;
+      dueDate: Date;
+    }>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].installmentId).toBe('inst-1');
+    expect(rows[0].dueDate).toEqual(new Date('2027-01-15'));
+    expect(rows[0].voucherNo.replace(/^LAW-\d{4}-/, '')).toBe('0000122');
+  });
+
+  it('skips the record when the current installment already has a live challan', async () => {
+    const { prisma } = buildPrisma({
+      records: [
+        makeRecord({
+          studentId: 'stu-1',
+          installmentCount: 2,
+          fineAmount: '0.00',
+        }),
+      ],
+      liveVouchers: [{ studentFeeRecordId: 'rec-1', installmentId: 'inst-1' }],
+    });
+    const service = new VouchersService(prisma);
+
+    const res = await service.issueForRecords(['rec-1'], new Date('2027-01-15'), 'finance-1');
+
+    expect(res.issued).toBe(0);
+    expect(res.skipped).toBe(1);
+  });
+});
+
+describe('VouchersService.expireOverdueVouchers', () => {
+  it('persists EXPIRED for ISSUED challans whose window has passed', async () => {
+    const { prisma } = buildPrisma();
+    const updateMany = (
+      prisma.feeVoucher as unknown as { updateMany: jest.Mock }
+    ).updateMany;
+    updateMany.mockResolvedValueOnce({ count: 2 });
+    const service = new VouchersService(prisma);
+
+    const count = await service.expireOverdueVouchers();
+
+    expect(count).toBe(2);
+    expect(updateMany).toHaveBeenCalledWith({
+      where: {
+        status: 'ISSUED',
+        dueDate: { lt: expect.any(Date) },
+      },
+      data: { status: 'EXPIRED' },
+    });
+  });
+});
+
+describe('VouchersService.reissuePreview', () => {
+  it('returns the outstanding amount, accrued fine and new total', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2027-01-16T00:00:00.000Z'));
+    try {
+      const { prisma } = buildPrisma({
+        voucher: {
+          id: 'v-1',
+          status: 'EXPIRED',
+          studentFeeRecordId: 'rec-1',
+          installmentId: null,
+          fineAmount: '0.00',
+          dueDate: new Date('2027-01-10T00:00:00.000Z'),
+        },
+        record: makeRecord({
+          paidAmount: '400.00',
+          graceDays: 0,
+          dailyFineAmount: '100.00',
+        }),
+      });
+      const service = new VouchersService(prisma);
+
+      const res = await service.reissuePreview('v-1');
+
+      // Already-paid money is never charged again; the fine accrues from the
+      // expired challan's own due date.
+      expect(res.amountDue).toBe('600.00');
+      expect(res.fineAmount).toBe('600.00');
+      expect(res.totalAmount).toBe('1200.00');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

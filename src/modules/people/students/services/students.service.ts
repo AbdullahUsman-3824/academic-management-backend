@@ -15,12 +15,22 @@ import { QueryStudentsDto } from '../dto/query-students.dto';
 import { QueryStudentMarksDto } from '../dto/query-student-marks.dto';
 import { StudentStatus } from '../enums/student-status.enum';
 import { ROLES } from '../../../../common/constants/roles';
+import {
+  CourseEnrollmentStatus,
+  ResultStatus,
+  ScholarshipScope,
+  ScholarshipStatus,
+} from '../../../../generated/prisma/enums';
 import type {
   StudentDetail,
   StudentListItem,
   PaginatedStudents,
   StudentCourseOption,
   StudentCourseDetails,
+  StudentSemesterResult,
+  StudentAcademicHistory,
+  AcademicHistoryCourse,
+  AcademicHistorySemester,
 } from '../types/student.types';
 import {
   Prisma,
@@ -28,12 +38,15 @@ import {
 } from '../../../../generated/prisma/client';
 import type { CellValue } from 'exceljs';
 import ExcelJS from 'exceljs';
+import { SystemSettingsService } from '../../../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../../../system-settings/settings.registry';
+import { buildStudentBulkTemplate } from './student-bulk-template.builder';
 
 const latestRecordSelect = {
   orderBy: { academicSession: { startDate: 'desc' } },
   take: 1,
   select: {
-    semesterNumber: true,
+    semester: { select: { number: true } },
     section: { select: { name: true } },
     academicSession: { select: { name: true } },
   },
@@ -56,6 +69,17 @@ type StudentDetailRow = Prisma.StudentGetPayload<{
   include: typeof detailInclude;
 }>;
 
+function normalizeName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(
+      /(^|[\s'-])(\p{L})/gu,
+      (_, separator: string, letter: string) =>
+        separator + letter.toUpperCase(),
+    );
+}
+
 @Injectable()
 export class StudentsService {
   constructor(
@@ -63,15 +87,25 @@ export class StudentsService {
     private readonly userService: UserService,
     private readonly roleService: RoleService,
     private readonly studentAcademicRecordService: StudentAcademicRecordService,
+    private readonly systemSettings: SystemSettingsService,
   ) {}
 
-  // ── Enroll one student ────────────────────────────────────────────────────
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
-  async create(dto: CreateStudentDto) {
+  // POST /students
+  // Enroll one student
+  async create(dto: CreateStudentDto, actorId?: string) {
+    const registrationNumber = dto.stdRegNumber.trim().toLowerCase();
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
-    const defaultPassword = process.env.DEFAULT_STUDENT_PASSWORD;
+    const defaultPassword = await this.systemSettings.getValue<string>(
+      SETTING_KEYS.studentPassword,
+    );
     if (!defaultPassword) {
-      throw new Error('DEFAULT_STUDENT_PASSWORD must be configured');
+      throw new BadRequestException(
+        'Configure a default student password in System Settings before creating students',
+      );
     }
 
     return this.prisma.$transaction(
@@ -82,15 +116,15 @@ export class StudentsService {
           tx.student.findFirst({
             where: {
               OR: [
-                { stdRegNumber: dto.stdRegNumber },
+                { stdRegNumber: registrationNumber },
                 ...(dto.cnic ? [{ cnic: dto.cnic }] : []),
               ],
             },
           }),
-          tx.user.findUnique({ where: { username: dto.stdRegNumber } }),
+          tx.user.findUnique({ where: { username: registrationNumber } }),
         ]);
         if (!batch) throw new NotFoundException('Batch not found');
-        if (existingStudent?.stdRegNumber === dto.stdRegNumber)
+        if (existingStudent?.stdRegNumber === registrationNumber)
           throw new ConflictException(
             'Student registration number already exists',
           );
@@ -102,9 +136,13 @@ export class StudentsService {
         // 2. Create user
         const user = await this.userService.create(
           {
-            username: dto.stdRegNumber.toLowerCase(),
+            username: registrationNumber,
             password: defaultPassword,
             roleId: studentRole.id,
+            mustChangePassword: await this.systemSettings.getValue<boolean>(
+              SETTING_KEYS.firstPasswordChange,
+              tx,
+            ),
           },
           tx,
         );
@@ -114,11 +152,13 @@ export class StudentsService {
           data: {
             userId: user.id,
             batchId: dto.batchId,
-            stdRegNumber: dto.stdRegNumber.toUpperCase(),
-            firstName: dto.firstName,
-            middleName: dto.middleName,
-            lastName: dto.lastName,
-            email: dto.email,
+            stdRegNumber: registrationNumber,
+            firstName: normalizeName(dto.firstName),
+            middleName: dto.middleName
+              ? normalizeName(dto.middleName)
+              : undefined,
+            lastName: dto.lastName ? normalizeName(dto.lastName) : undefined,
+            email: dto.email?.toLowerCase(),
             dateOfBirth: dto.dateOfBirth
               ? new Date(dto.dateOfBirth)
               : undefined,
@@ -127,8 +167,10 @@ export class StudentsService {
             profileImageUrl: dto.profileImageUrl,
             phone: dto.phone,
             address: dto.address,
-            city: dto.city,
-            guardianName: dto.guardianName,
+            city: dto.city ? normalizeName(dto.city) : undefined,
+            guardianName: dto.guardianName
+              ? normalizeName(dto.guardianName)
+              : undefined,
             guardianRelation: dto.guardianRelation,
             guardianPhone: dto.guardianPhone,
             guardianCnic: dto.guardianCnic,
@@ -155,6 +197,41 @@ export class StudentsService {
           tx,
         );
 
+        // 5. Optional concession granted at registration. It is recurring, so
+        // every future fee assignment for this student picks it up.
+        if (
+          dto.scholarshipType &&
+          dto.scholarshipValue != null &&
+          dto.scholarshipValue > 0
+        ) {
+          if (
+            dto.scholarshipType === 'PERCENTAGE' &&
+            dto.scholarshipValue > 100
+          ) {
+            throw new BadRequestException(
+              'A percentage scholarship cannot exceed 100%',
+            );
+          }
+          const title =
+            dto.scholarshipTitle?.trim() ||
+            (dto.scholarshipType === 'PERCENTAGE'
+              ? `${dto.scholarshipValue}% concession`
+              : `PKR ${dto.scholarshipValue.toLocaleString('en-PK')} concession`);
+          await tx.scholarship.create({
+            data: {
+              studentId: student.id,
+              title,
+              type: dto.scholarshipType,
+              value: dto.scholarshipValue,
+              scope: ScholarshipScope.ALL_COMPONENTS,
+              recurring: true,
+              status: ScholarshipStatus.ACTIVE,
+              reason: dto.scholarshipReason?.trim() || null,
+              approvedById: actorId ?? null,
+            },
+          });
+        }
+
         return {
           id: student.id,
           message: 'Student enrolled successfully',
@@ -168,8 +245,8 @@ export class StudentsService {
     );
   }
 
-  // ── List ──────────────────────────────────────────────────────────────────
-
+  // GET /students
+  // List
   async list(query: QueryStudentsDto): Promise<PaginatedStudents> {
     const page = query.page ?? 1;
     const limit = Math.min(Math.max(1, query.limit ?? 20), 100);
@@ -181,6 +258,12 @@ export class StudentsService {
     const where: Prisma.StudentWhereInput = {
       ...(query.status && { status: query.status }),
       ...(query.batchId && { batchId: query.batchId }),
+      ...(query.sectionId && {
+        academicRecords: { some: { sectionId: query.sectionId } },
+      }),
+      ...(query.semesterId && {
+        academicRecords: { some: { semesterId: query.semesterId } },
+      }),
       ...(hasSearch && {
         OR: [
           { firstName: { contains: search, mode: 'insensitive' } },
@@ -223,8 +306,8 @@ export class StudentsService {
     };
   }
 
-  // ── Detail ────────────────────────────────────────────────────────────────
-
+  // GET /students/:id
+  // Detail
   async findOne(id: string): Promise<StudentDetail> {
     const student = await this.prisma.student.findUnique({
       where: { id },
@@ -238,71 +321,206 @@ export class StudentsService {
     return this.toDetail(student);
   }
 
-  // ── Update profile ────────────────────────────────────────────────────────
-
+  // PATCH /students/:id
+  // Update profile
   async update(id: string, dto: UpdateStudentDto): Promise<StudentDetail> {
-    return await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.student.findUnique({
-        where: { id },
-        select: { id: true, cnic: true },
-      });
-      if (!existing) throw new NotFoundException('Student not found');
-
-      if (dto.batchId) {
-        const batch = await tx.batch.findUnique({ where: { id: dto.batchId } });
-        if (!batch) throw new NotFoundException('Batch not found');
-      }
-
-      if (dto.cnic && dto.cnic !== existing.cnic) {
-        const conflict = await tx.student.findFirst({
-          where: { cnic: dto.cnic, id: { not: id } },
-          select: { id: true },
+    return await this.prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.student.findUnique({
+          where: { id },
+          select: { id: true, cnic: true },
         });
-        if (conflict) throw new ConflictException('CNIC already exists');
-      }
-      const student = await tx.student.update({
-        where: { id },
-        data: {
-          ...(dto.batchId !== undefined && { batchId: dto.batchId }),
-          ...(dto.firstName !== undefined && { firstName: dto.firstName }),
-          ...(dto.middleName !== undefined && { middleName: dto.middleName }),
-          ...(dto.lastName !== undefined && { lastName: dto.lastName }),
-          ...(dto.email !== undefined && { email: dto.email }),
-          ...(dto.dateOfBirth !== undefined && {
-            dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : null,
-          }),
-          ...(dto.gender !== undefined && { gender: dto.gender }),
-          ...(dto.cnic !== undefined && { cnic: dto.cnic }),
-          ...(dto.profileImageUrl !== undefined && {
-            profileImageUrl: dto.profileImageUrl,
-          }),
-          ...(dto.phone !== undefined && { phone: dto.phone }),
-          ...(dto.address !== undefined && { address: dto.address }),
-          ...(dto.city !== undefined && { city: dto.city }),
-          ...(dto.guardianName !== undefined && {
-            guardianName: dto.guardianName,
-          }),
-          ...(dto.guardianRelation !== undefined && {
-            guardianRelation: dto.guardianRelation,
-          }),
-          ...(dto.guardianPhone !== undefined && {
-            guardianPhone: dto.guardianPhone,
-          }),
-          ...(dto.guardianCnic !== undefined && {
-            guardianCnic: dto.guardianCnic,
-          }),
-          ...(dto.admissionDate !== undefined && {
-            admissionDate: new Date(dto.admissionDate),
-          }),
-        },
-        include: detailInclude,
-      });
-      return this.toDetail(student);
-    });
+        if (!existing) throw new NotFoundException('Student not found');
+
+        if (dto.batchId) {
+          const batch = await tx.batch.findUnique({
+            where: { id: dto.batchId },
+          });
+          if (!batch) throw new NotFoundException('Batch not found');
+        }
+
+        if (dto.cnic && dto.cnic !== existing.cnic) {
+          const conflict = await tx.student.findFirst({
+            where: { cnic: dto.cnic, id: { not: id } },
+            select: { id: true },
+          });
+          if (conflict) throw new ConflictException('CNIC already exists');
+        }
+        const student = await tx.student.update({
+          where: { id },
+          data: {
+            ...(dto.batchId !== undefined && { batchId: dto.batchId }),
+            ...(dto.firstName !== undefined && { firstName: dto.firstName }),
+            ...(dto.middleName !== undefined && { middleName: dto.middleName }),
+            ...(dto.lastName !== undefined && { lastName: dto.lastName }),
+            ...(dto.email !== undefined && { email: dto.email }),
+            ...(dto.dateOfBirth !== undefined && {
+              dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : null,
+            }),
+            ...(dto.gender !== undefined && { gender: dto.gender }),
+            ...(dto.cnic !== undefined && { cnic: dto.cnic }),
+            ...(dto.profileImageUrl !== undefined && {
+              profileImageUrl: dto.profileImageUrl,
+            }),
+            ...(dto.phone !== undefined && { phone: dto.phone }),
+            ...(dto.address !== undefined && { address: dto.address }),
+            ...(dto.city !== undefined && { city: dto.city }),
+            ...(dto.guardianName !== undefined && {
+              guardianName: dto.guardianName,
+            }),
+            ...(dto.guardianRelation !== undefined && {
+              guardianRelation: dto.guardianRelation,
+            }),
+            ...(dto.guardianPhone !== undefined && {
+              guardianPhone: dto.guardianPhone,
+            }),
+            ...(dto.guardianCnic !== undefined && {
+              guardianCnic: dto.guardianCnic,
+            }),
+            ...(dto.admissionDate !== undefined && {
+              admissionDate: new Date(dto.admissionDate),
+            }),
+          },
+          include: detailInclude,
+        });
+        return this.toDetail(student);
+      },
+      { maxWait: 10_000, timeout: 30_000 },
+    );
   }
 
-  // ── Status only ───────────────────────────────────────────────────────────
+  // GET /students/options
+  async listOptions() {
+    const students = await this.prisma.student.findMany({
+      select: {
+        id: true,
+        firstName: true,
+        middleName: true,
+        lastName: true,
+        stdRegNumber: true,
+      },
+      orderBy: [{ stdRegNumber: 'asc' }, { id: 'asc' }],
+    });
 
+    return students.map((student) => ({
+      id: student.id,
+      name: [student.firstName, student.middleName, student.lastName]
+        .filter(Boolean)
+        .join(' '),
+      regNumber: student.stdRegNumber,
+    }));
+  }
+
+  // GET /students/:id/academic-history
+  // Academic history (admin view: every semester, newest first)
+  async getAcademicHistory(id: string): Promise<StudentAcademicHistory> {
+    const student = await this.prisma.student.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        stdRegNumber: true,
+        firstName: true,
+        middleName: true,
+        lastName: true,
+        batch: { select: { name: true } },
+      },
+    });
+
+    if (!student) throw new NotFoundException('Student not found');
+
+    const records = await this.prisma.studentAcademicRecord.findMany({
+      where: { studentId: id },
+      orderBy: [
+        { academicSession: { startDate: 'desc' } },
+        { semester: { number: 'desc' } },
+      ],
+      select: {
+        id: true,
+        status: true,
+        semester: { select: { number: true } },
+        section: { select: { name: true } },
+        academicSession: { select: { name: true } },
+        courseEnrollments: {
+          select: {
+            id: true,
+            status: true,
+            attemptNumber: true,
+            courseResult: {
+              select: { result: true, status: true },
+            },
+            allocation: {
+              select: {
+                batchCourseAssignment: {
+                  select: {
+                    course: {
+                      select: { code: true, name: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const semesters = records.map<AcademicHistorySemester>((record) => {
+      const courses = [...record.courseEnrollments]
+        .sort((left, right) =>
+          left.allocation.batchCourseAssignment.course.code.localeCompare(
+            right.allocation.batchCourseAssignment.course.code,
+          ),
+        )
+        .map<AcademicHistoryCourse>((enrollment) => {
+          const course = enrollment.allocation.batchCourseAssignment.course;
+
+          return {
+            enrollmentId: enrollment.id,
+            courseCode: course.code,
+            courseName: course.name,
+            attemptNumber: enrollment.attemptNumber,
+            enrollmentStatus: enrollment.status,
+            result: enrollment.courseResult?.result ?? null,
+            resultStatus: enrollment.courseResult?.status ?? null,
+          };
+        });
+
+      const countStatus = (status: CourseEnrollmentStatus) =>
+        courses.filter((course) => course.enrollmentStatus === status).length;
+
+      return {
+        academicRecordId: record.id,
+        academicSession: record.academicSession.name,
+        semesterNumber: record.semester.number,
+        section: record.section.name,
+        recordStatus: record.status,
+        courses,
+        summary: {
+          totalCourses: courses.length,
+          completed: countStatus(CourseEnrollmentStatus.COMPLETED),
+          failed: countStatus(CourseEnrollmentStatus.FAILED),
+          reappeared: countStatus(CourseEnrollmentStatus.REAPPEAR),
+          dropped: countStatus(CourseEnrollmentStatus.DROPPED),
+          inProgress: countStatus(CourseEnrollmentStatus.ENROLLED),
+        },
+      };
+    });
+
+    return {
+      student: {
+        id: student.id,
+        stdRegNumber: student.stdRegNumber,
+        fullName: [student.firstName, student.middleName, student.lastName]
+          .filter(Boolean)
+          .join(' '),
+        batchName: student.batch?.name ?? null,
+      },
+      semesters,
+    };
+  }
+
+  // PATCH /students/:id/status
+  // Status only
   async updateStatus(id: string, dto: UpdateStudentStatusDto) {
     await this.ensureExists(id);
 
@@ -315,8 +533,8 @@ export class StudentsService {
     return student;
   }
 
-  // ── Bulk Enrollment ─────────────────────────────────────────────────────────
-
+  // POST /students/bulk
+  // Bulk Enrollment
   async bulkCreate(
     file: {
       buffer: Buffer;
@@ -368,31 +586,55 @@ export class StudentsService {
     const headerRow = worksheet.getRow(1);
 
     headerRow.eachCell((cell, colNumber) => {
-      const key = cellToString(cell.value)?.toLowerCase() ?? '';
+      const key =
+        cellToString(cell.value)
+          ?.toLowerCase()
+          .replace(/[^a-z0-9]/g, '') ?? '';
       if (key) headers[key] = colNumber;
     });
 
-    const requiredHeaders = ['stdregnumber', 'firstname'];
-    for (const h of requiredHeaders) {
-      if (!headers[h]) {
-        throw new BadRequestException(`Missing required column: ${h}`);
+    const hasRegistrationHeader =
+      headers['stdregnumber'] || headers['registrationnumber'];
+    for (const [label, present] of [
+      ['Registration Number', hasRegistrationHeader],
+      ['First Name', headers['firstname']],
+    ] as const) {
+      if (!present) {
+        throw new BadRequestException(`Missing required column: ${label}`);
       }
     }
 
     // Pre-load once
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
-    const defaultPassword = process.env.DEFAULT_STUDENT_PASSWORD;
+    const defaultPassword = await this.systemSettings.getValue<string>(
+      SETTING_KEYS.studentPassword,
+    );
     if (!defaultPassword) {
-      throw new Error('DEFAULT_STUDENT_PASSWORD must be configured');
+      throw new BadRequestException(
+        'Configure a default student password in System Settings before importing students',
+      );
     }
 
-    const allBatches = await this.prisma.batch.findMany({
+    const currentBatch = await this.prisma.batch.findFirst({
+      where: { status: 'ACTIVE' },
+      orderBy: { createdAt: 'desc' },
       select: { id: true, name: true },
     });
-    const batchByName = new Map(
-      allBatches.map((b) => [b.name.toLowerCase().trim(), b.id]),
-    );
-    const batchById = new Set(allBatches.map((b) => b.id));
+    if (!currentBatch) {
+      throw new BadRequestException(
+        'No active batch found. Create or activate a batch before importing students',
+      );
+    }
+    const currentSession = await this.prisma.academicSession.findFirst({
+      where: { status: 'ACTIVE' },
+      orderBy: { startDate: 'desc' },
+      select: { id: true, name: true },
+    });
+    if (!currentSession) {
+      throw new BadRequestException(
+        'No active academic session found. Activate a session before importing students',
+      );
+    }
 
     const errors: Array<{
       row: number;
@@ -442,16 +684,51 @@ export class StudentsService {
       return null;
     }
 
+    function parseBulkDate(value: string | null): Date | null {
+      if (!value) return null;
+      const dmy = /^(\d{2})-(\d{2})-(\d{2})$/.exec(value);
+      if (dmy) {
+        const day = Number(dmy[1]);
+        const month = Number(dmy[2]);
+        const year = 2000 + Number(dmy[3]);
+        const date = new Date(Date.UTC(year, month - 1, day));
+        return date.getUTCFullYear() === year &&
+          date.getUTCMonth() === month - 1 &&
+          date.getUTCDate() === day
+          ? date
+          : null;
+      }
+
+      // Continue accepting ISO dates from older templates.
+      if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        const date = new Date(`${value}T00:00:00.000Z`);
+        return !Number.isNaN(date.getTime()) &&
+          date.toISOString().slice(0, 10) === value
+          ? date
+          : null;
+      }
+      return null;
+    }
+
     for (let rowNumber = 2; rowNumber <= worksheet.rowCount; rowNumber++) {
       const row = worksheet.getRow(rowNumber);
 
       // Safe empty check
-      const values = Array.isArray(row.values) ? row.values : [];
-      const isEmpty = values.every((v) => {
-        if (v === null || v === undefined) return true;
-        if (typeof v === 'object') return false; // formula / rich text etc.
-        return String(v).trim() === '';
-      });
+      const selectionHeaders = new Set([
+        'batch',
+        'batchname',
+        'batchid',
+        'academicsession',
+        'academicsessionname',
+        'academicsessionid',
+        'semester',
+        'semesternumber',
+      ]);
+      const isEmpty = Object.entries(headers)
+        .filter(([header]) => !selectionHeaders.has(header))
+        .every(
+          ([, column]) => cellToString(row.getCell(column).value) === null,
+        );
       if (isEmpty) continue;
 
       totalRows++;
@@ -462,14 +739,17 @@ export class StudentsService {
         return cellToString(row.getCell(col).value);
       };
 
-      const stdRegNumber = getValue('stdregnumber');
+      const stdRegNumber = (
+        getValue('stdregnumber') ?? getValue('registrationnumber')
+      )?.trim().toLowerCase() ?? null;
       const firstName = getValue('firstname');
-      const batchName = getValue('batchname');
-      const batchIdRaw = getValue('batchid');
       const middleName = getValue('middlename');
       const lastName = getValue('lastname');
       const email = getValue('email');
-      const dateOfBirth = getValue('dateofbirth');
+      const dateOfBirth =
+        getValue('dateofbirth') ??
+        getValue('dateofbirthddmmyy') ??
+        getValue('dateofbirthyyyymmdd');
       const gender = getValue('gender');
       const cnic = getValue('cnic');
       const phone = getValue('phone');
@@ -479,31 +759,28 @@ export class StudentsService {
       const guardianRelation = getValue('guardianrelation');
       const guardianPhone = getValue('guardianphone');
       const guardianCnic = getValue('guardiancnic');
-      const admissionDate = getValue('admissiondate');
+      const admissionDate =
+        getValue('admissiondate') ??
+        getValue('admissiondateddmmyy') ??
+        getValue('admissiondateyyyymmdd');
 
       const rowErrors: string[] = [];
 
       if (!stdRegNumber) rowErrors.push('stdRegNumber is required');
       if (!firstName) rowErrors.push('firstName is required');
-
-      let batchId: string | null = null;
-
-      if (batchIdRaw) {
-        if (!batchById.has(batchIdRaw)) {
-          rowErrors.push('Batch not found');
-        } else {
-          batchId = batchIdRaw;
-        }
-      } else if (batchName) {
-        const found = batchByName.get(batchName.toLowerCase());
-        if (!found) {
-          rowErrors.push('Batch not found');
-        } else {
-          batchId = found;
-        }
-      } else {
-        rowErrors.push('Either batchName or batchId is required');
+      const dateOfBirthDate = parseBulkDate(dateOfBirth);
+      const admissionDateValue = parseBulkDate(admissionDate);
+      if (dateOfBirth && !dateOfBirthDate) {
+        rowErrors.push('Date of Birth must use DD-MM-YY format');
       }
+      if (admissionDate && !admissionDateValue) {
+        rowErrors.push('Admission Date must use DD-MM-YY format');
+      }
+
+      // Batch and semester are not part of the template: every row enrolls
+      // into the current active batch at semester 1.
+      const batchId = currentBatch.id;
+      const semesterNumber = 1;
 
       if (
         gender &&
@@ -557,7 +834,6 @@ export class StudentsService {
             }),
             tx.user.findUnique({ where: { username: stdRegNumber! } }),
           ]);
-
           if (existingStudent?.stdRegNumber === stdRegNumber) {
             throw new ConflictException(
               'Student registration number already exists',
@@ -575,37 +851,50 @@ export class StudentsService {
               username: stdRegNumber!,
               password: defaultPassword,
               roleId: studentRole.id,
+              mustChangePassword: await this.systemSettings.getValue<boolean>(
+                SETTING_KEYS.firstPasswordChange,
+                tx,
+              ),
             },
             tx,
           );
 
-          await tx.student.create({
+          const student = await tx.student.create({
             data: {
               userId: user.id,
-              batchId: batchId!,
+              batchId: batchId,
               stdRegNumber: stdRegNumber!,
-              firstName: firstName!,
-              middleName: middleName ?? undefined,
-              lastName: lastName ?? undefined,
-              email: email ?? undefined,
-              dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : undefined,
+              firstName: normalizeName(firstName!),
+              middleName: middleName ? normalizeName(middleName) : undefined,
+              lastName: lastName ? normalizeName(lastName) : undefined,
+              email: email?.toLowerCase(),
+              dateOfBirth: dateOfBirthDate ?? undefined,
               gender: gender
                 ? (gender.toLowerCase() as 'male' | 'female' | 'other')
                 : undefined,
               cnic: cnic ?? undefined,
               phone: phone ?? undefined,
               address: address ?? undefined,
-              city: city ?? undefined,
-              guardianName: guardianName ?? undefined,
+              city: city ? normalizeName(city) : undefined,
+              guardianName: guardianName
+                ? normalizeName(guardianName)
+                : undefined,
               guardianRelation: guardianRelation ?? undefined,
               guardianPhone: guardianPhone ?? undefined,
               guardianCnic: guardianCnic ?? undefined,
-              admissionDate: admissionDate
-                ? new Date(admissionDate)
-                : new Date(),
+              admissionDate: admissionDateValue ?? new Date(),
               status: StudentStatus.ACTIVE,
             },
           });
+          await this.studentAcademicRecordService.createRecord(
+            {
+              studentId: student.id,
+              batchId: batchId,
+              academicSessionId: currentSession.id,
+              semesterNumber,
+            },
+            tx,
+          );
         });
 
         successCount++;
@@ -631,102 +920,11 @@ export class StudentsService {
     };
   }
 
-  // ── Download Template ───────────────────────────────────────────────────────
-
+  // GET /students/bulk/template
+  // Download Template
   async getBulkTemplate(): Promise<Buffer> {
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Students');
-
-    // Headers (exact names from target doc)
-    const headers = [
-      'stdRegNumber',
-      'firstName',
-      'batchName',
-      'batchId',
-      'middleName',
-      'lastName',
-      'email',
-      'dateOfBirth',
-      'gender',
-      'cnic',
-      'phone',
-      'address',
-      'city',
-      'guardianName',
-      'guardianRelation',
-      'guardianPhone',
-      'guardianCnic',
-      'admissionDate',
-    ];
-
-    sheet.addRow(headers);
-
-    // Style header
-    const headerRow = sheet.getRow(1);
-    headerRow.font = { bold: true };
-    headerRow.eachCell((cell) => {
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FFE0E0E0' },
-      };
-    });
-
-    // Example rows
-    sheet.addRow([
-      'SP26-CS-001',
-      'Ali',
-      'SP26',
-      '',
-      'Ahmed',
-      'Khan',
-      'ali.khan@example.com',
-      '2007-04-15',
-      'male',
-      '35202-1234567-1',
-      '03001234567',
-      'House 12, Street 5',
-      'Lahore',
-      'Muhammad Khan',
-      'Father',
-      '03009876543',
-      '35202-7654321-9',
-      '2026-09-12',
-    ]);
-
-    sheet.addRow([
-      'SP26-CS-002',
-      'Sara',
-      'SP26',
-      '',
-      '',
-      'Ahmed',
-      'sara.ahmed@example.com',
-      '2008-01-20',
-      'female',
-      '',
-      '03009876543',
-      '',
-      'Karachi',
-      '',
-      '',
-      '',
-      '',
-      '',
-    ]);
-
-    // Auto-width
-    sheet.columns.forEach((col) => {
-      col.width = 18;
-    });
-
-    const buffer = await workbook.xlsx.writeBuffer();
-    return Buffer.from(buffer);
+    return buildStudentBulkTemplate();
   }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  STUDENT SELF-SERVICE METHODS
-  // ═══════════════════════════════════════════════════════════════════════════
 
   // GET /students/me
   async getMe(userId: string) {
@@ -743,7 +941,7 @@ export class StudentsService {
           orderBy: { academicSession: { startDate: 'desc' } },
           take: 1,
           select: {
-            semesterNumber: true,
+            semester: { select: { number: true } },
             section: { select: { name: true } },
           },
         },
@@ -763,7 +961,7 @@ export class StudentsService {
         .filter(Boolean)
         .join(' '),
       profileImageUrl: student.profileImageUrl,
-      currentSemester: record?.semesterNumber ?? null,
+      currentSemester: record?.semester.number ?? null,
       currentSection: record?.section?.name ?? null,
     };
   }
@@ -781,7 +979,7 @@ export class StudentsService {
           take: 1,
           select: {
             id: true,
-            semesterNumber: true,
+            semester: { select: { number: true } },
             academicSessionId: true,
             sectionId: true,
           },
@@ -806,7 +1004,7 @@ export class StudentsService {
 
     return {
       studentId: student.id,
-      currentSemester: currentRecord?.semesterNumber ?? null,
+      currentSemester: currentRecord?.semester.number ?? null,
       courses,
       recentAssessments,
       announcements,
@@ -852,14 +1050,16 @@ export class StudentsService {
     }
 
     const where: Prisma.StudentMarkWhereInput = {
-      studentId: student.id,
+      courseEnrollment: {
+        studentAcademicRecord: { studentId: student.id },
+      },
       ...(query.courseId || query.category
         ? {
             assessment: {
               ...(query.courseId
                 ? {
                     courseAllocation: {
-                      courseId: query.courseId,
+                      batchCourseAssignment: { courseId: query.courseId },
                     },
                   }
                 : {}),
@@ -882,11 +1082,8 @@ export class StudentsService {
           include: {
             courseAllocation: {
               include: {
-                course: {
-                  select: {
-                    code: true,
-                    name: true,
-                  },
+                batchCourseAssignment: {
+                  include: { course: { select: { code: true, name: true } } },
                 },
               },
             },
@@ -904,10 +1101,114 @@ export class StudentsService {
         obtained: mark.marksObtained.toNumber(),
       },
       course: {
-        code: mark.assessment.courseAllocation.course.code,
-        name: mark.assessment.courseAllocation.course.name,
+        code: mark.assessment.courseAllocation.batchCourseAssignment.course
+          .code,
+        name: mark.assessment.courseAllocation.batchCourseAssignment.course
+          .name,
       },
     }));
+  }
+
+  // GET /students/me/results
+  // Only finalized course results are exposed; draft results stay internal to
+  // the results office. Grouped per semester, newest session first.
+  async getMyResults(userId: string): Promise<StudentSemesterResult[]> {
+    const student = await this.prisma.student.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+
+    if (!student) {
+      throw new NotFoundException('Student profile not found');
+    }
+
+    const records = await this.prisma.studentAcademicRecord.findMany({
+      where: { studentId: student.id },
+      orderBy: [
+        { academicSession: { startDate: 'desc' } },
+        { semester: { number: 'desc' } },
+      ],
+      select: {
+        semester: { select: { number: true } },
+        academicSession: { select: { name: true } },
+        courseEnrollments: {
+          where: {
+            status: { not: CourseEnrollmentStatus.DROPPED },
+            courseResult: {
+              is: { status: ResultStatus.FINALIZED },
+            },
+          },
+          select: {
+            id: true,
+            courseResult: {
+              select: { result: true, finalizedAt: true },
+            },
+            allocation: {
+              select: {
+                batchCourseAssignment: {
+                  select: {
+                    course: {
+                      select: {
+                        code: true,
+                        name: true,
+                        creditHours: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    return records
+      .filter((record) => record.courseEnrollments.length > 0)
+      .map((record) => {
+        const courses = [...record.courseEnrollments]
+          .sort((left, right) =>
+            left.allocation.batchCourseAssignment.course.code.localeCompare(
+              right.allocation.batchCourseAssignment.course.code,
+            ),
+          )
+          .map((enrollment) => {
+            const course = enrollment.allocation.batchCourseAssignment.course;
+            return {
+              enrollmentId: enrollment.id,
+              courseCode: course.code,
+              courseName: course.name,
+              creditHours: course.creditHours,
+              result: enrollment.courseResult!.result!,
+              finalizedAt: enrollment.courseResult!.finalizedAt,
+            };
+          });
+
+        const passed = courses.filter((c) => c.result === 'PASS').length;
+
+        return {
+          semesterNumber: record.semester.number,
+          sessionName: record.academicSession.name,
+          finalizedAt:
+            courses.reduce<Date | null>(
+              (latest, course) =>
+                course.finalizedAt && (!latest || course.finalizedAt > latest)
+                  ? course.finalizedAt
+                  : latest,
+              null,
+            ) ?? null,
+          courses,
+          summary: {
+            totalCourses: courses.length,
+            passed,
+            failed: courses.length - passed,
+            creditHours: courses.reduce(
+              (sum, course) => sum + course.creditHours,
+              0,
+            ),
+          },
+        };
+      });
   }
 
   // GET /students/me/profile
@@ -924,7 +1225,9 @@ export class StudentsService {
     return this.toDetail(student);
   }
 
-  // ── Private Helpers ───────────────────────────────────────
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
 
   private toListItem(s: StudentListRow): StudentListItem {
     const record = s.academicRecords[0];
@@ -938,7 +1241,7 @@ export class StudentsService {
       email: s.email,
       phone: s.phone,
       batchName: s.batch?.name ?? null,
-      currentSemester: record?.semesterNumber ?? null,
+      currentSemester: record?.semester.number ?? null,
       currentSection: record?.section.name ?? null,
       status: s.status as StudentStatus,
       admissionDate: s.admissionDate,
@@ -958,6 +1261,7 @@ export class StudentsService {
       guardianRelation: s.guardianRelation,
       guardianPhone: s.guardianPhone,
       guardianCnic: s.guardianCnic,
+      userId: s.user.id,
       username: s.user.username,
       accountStatus: s.user.status,
       lastLoginAt: s.user.lastLoginAt,
@@ -982,19 +1286,23 @@ export class StudentsService {
     const enrollments = await this.prisma.courseEnrollment.findMany({
       where: {
         studentAcademicRecordId,
-        status: 'enrolled',
+        status: CourseEnrollmentStatus.ENROLLED,
       },
       select: {
-        course: {
-          select: {
-            id: true,
-            code: true,
-            name: true,
-            creditHours: true,
-          },
-        },
         allocation: {
           select: {
+            batchCourseAssignment: {
+              select: {
+                course: {
+                  select: {
+                    id: true,
+                    code: true,
+                    name: true,
+                    creditHours: true,
+                  },
+                },
+              },
+            },
             faculty: {
               select: {
                 firstName: true,
@@ -1011,7 +1319,8 @@ export class StudentsService {
       },
     });
 
-    return enrollments.map(({ course, allocation }) => {
+    return enrollments.map(({ allocation }) => {
+      const course = allocation.batchCourseAssignment.course;
       const faculty = allocation?.faculty;
 
       const facultyName = faculty
@@ -1041,14 +1350,16 @@ export class StudentsService {
     const enrollments = await this.prisma.courseEnrollment.findMany({
       where: {
         studentAcademicRecordId,
-        status: 'enrolled',
+        status: CourseEnrollmentStatus.ENROLLED,
       },
       select: {
-        course: {
+        allocation: {
           select: {
-            id: true,
-            code: true,
-            name: true,
+            batchCourseAssignment: {
+              select: {
+                course: { select: { id: true, code: true, name: true } },
+              },
+            },
           },
         },
       },
@@ -1057,10 +1368,10 @@ export class StudentsService {
       },
     });
 
-    return enrollments.map(({ course }) => ({
-      id: course.id,
-      code: course.code,
-      name: course.name,
+    return enrollments.map(({ allocation }) => ({
+      id: allocation.batchCourseAssignment.course.id,
+      code: allocation.batchCourseAssignment.course.code,
+      name: allocation.batchCourseAssignment.course.name,
     }));
   }
 }

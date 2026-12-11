@@ -11,10 +11,6 @@ import { Gender } from '../enums/faculty-status.enum';
 export class CreateFacultyDto {
   @IsString()
   @IsNotEmpty()
-  employeeNumber!: string;
-
-  @IsString()
-  @IsNotEmpty()
   firstName!: string;
 
   @IsOptional()

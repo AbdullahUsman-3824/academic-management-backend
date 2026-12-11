@@ -9,16 +9,10 @@ import { CreateBatchDto, UpdateBatchDto } from '../dto/batch.dto';
 import { BatchStatus } from '../../../generated/prisma/enums';
 import { Prisma } from '../../../generated/prisma/client';
 import { MappedBatchResponse } from '../types/academic.types';
+import { SystemSettingsService } from '../../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../../system-settings/settings.registry';
 
 type TxClient = Prisma.TransactionClient;
-
-const DEFAULT_PROGRAM_DURATION = process.env.DEFAULT_PROGRAM_DURATION
-  ? parseInt(process.env.DEFAULT_PROGRAM_DURATION, 10)
-  : 5;
-
-const DEFAULT_SECTION_CAPACITY = process.env.DEFAULT_SECTION_CAPACITY
-  ? parseInt(process.env.DEFAULT_SECTION_CAPACITY, 10)
-  : 100;
 
 const BATCH_WITH_RELATIONS = {
   entryYear: true,
@@ -36,51 +30,15 @@ type BatchWithRelations = Prisma.BatchGetPayload<{
 
 @Injectable()
 export class BatchService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly systemSettings: SystemSettingsService) {}
 
-  async create(createBatchDto: CreateBatchDto, tx?: TxClient) {
-    const { name, entryYearId, programDuration, sectionCapacity } =
-      createBatchDto;
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
-    const client = tx ?? this.prisma;
-
-    // Ensure the referenced AcademicYear exists
-    const entryYear = await client.academicYear.findUnique({
-      where: { id: entryYearId },
-    });
-    if (!entryYear) {
-      throw new NotFoundException(
-        `AcademicYear with ID "${entryYearId}" not found`,
-      );
-    }
-
-    try {
-      return await client.batch.create({
-        data: {
-          name,
-          entryYearId,
-          programDuration: programDuration ?? DEFAULT_PROGRAM_DURATION,
-          sectionCapacity: sectionCapacity ?? DEFAULT_SECTION_CAPACITY,
-          status: BatchStatus.ACTIVE,
-        },
-      });
-    } catch (err) {
-      if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2002'
-      ) {
-        throw new ConflictException(`Batch "${name}" already exists`);
-      }
-      throw err;
-    }
-  }
-
+  // GET /academics/batches
   async findAll(status?: BatchStatus): Promise<MappedBatchResponse[]> {
-    if (status && !Object.values(BatchStatus).includes(status)) {
-      throw new BadRequestException(
-        `Invalid status "${status}". Allowed values: ${Object.values(BatchStatus).join(', ')}`,
-      );
-    }
+    this.validateStatus(status);
 
     const batches = await this.prisma.batch.findMany({
       where: {
@@ -95,6 +53,7 @@ export class BatchService {
     return batches.map((batch) => this.toBatchResponse(batch));
   }
 
+  // GET /academics/batches/:id
   async findOne(id: string): Promise<MappedBatchResponse> {
     const batch = await this.prisma.batch.findUnique({
       where: { id },
@@ -108,28 +67,7 @@ export class BatchService {
     return this.toBatchResponse(batch);
   }
 
-  /**
-   * Maps a Batch (with entryYear) → MappedBatchResponse
-   * startDate = entryYear.startDate
-   * endDate   = entryYear.startDate + programDuration years
-   */
-  private toBatchResponse(batch: BatchWithRelations): MappedBatchResponse {
-    const startDate = batch.entryYear.startDate;
-
-    const endDate = new Date(startDate);
-    endDate.setFullYear(endDate.getFullYear() + batch.programDuration);
-
-    return {
-      id: batch.id,
-      name: batch.name,
-      entryYearId: batch.entryYearId,
-      startDate,
-      endDate,
-      status: batch.status,
-      counts: batch._count,
-    };
-  }
-
+  // PATCH /academics/batches/:id
   async update(id: string, dto: UpdateBatchDto): Promise<MappedBatchResponse> {
     await this.findOne(id);
 
@@ -176,5 +114,112 @@ export class BatchService {
     });
 
     return this.toBatchResponse(updated);
+  }
+
+  // GET /academics/batches/list
+  async listForSelect(
+    status?: BatchStatus,
+  ): Promise<{ id: string; name: string }[]> {
+    this.validateStatus(status);
+
+    return this.prisma.batch.findMany({
+      where: {
+        ...(status && { status }),
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+      select: {
+        id: true,
+        name: true,
+      },
+    });
+  }
+
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
+  async create(createBatchDto: CreateBatchDto, tx?: TxClient) {
+    const { name, entryYearId, programDuration, sectionCapacity } =
+      createBatchDto;
+
+    const client = tx ?? this.prisma;
+    const [defaultDuration, defaultCapacity] = await Promise.all([
+      this.systemSettings.getValue<number>(SETTING_KEYS.programDuration, client),
+      this.systemSettings.getValue<number>(SETTING_KEYS.sectionCapacity, client),
+    ]);
+
+    // Ensure the referenced AcademicYear exists
+    const entryYear = await client.academicYear.findUnique({
+      where: { id: entryYearId },
+    });
+    if (!entryYear) {
+      throw new NotFoundException(
+        `AcademicYear with ID "${entryYearId}" not found`,
+      );
+    }
+
+    const firstSemester = await client.semester.findUnique({
+      where: { number: 1 },
+    });
+    if (!firstSemester) {
+      throw new NotFoundException('Semester 1 not configured');
+    }
+
+    try {
+      return await client.batch.create({
+        data: {
+          name,
+          entryYearId,
+          currentSemesterId: firstSemester.id,
+          programDuration: programDuration ?? defaultDuration,
+          sectionCapacity: sectionCapacity ?? defaultCapacity,
+          status: BatchStatus.ACTIVE,
+        },
+      });
+    } catch (err) {
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002'
+      ) {
+        throw new ConflictException(`Batch "${name}" already exists`);
+      }
+      throw err;
+    }
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
+  private validateStatus(status?: BatchStatus) {
+    if (status && !Object.values(BatchStatus).includes(status)) {
+      throw new BadRequestException(
+        `Invalid status "${status}". Allowed values: ${Object.values(BatchStatus).join(', ')}`,
+      );
+    }
+  }
+
+  /**
+   * Maps a Batch (with entryYear) → MappedBatchResponse
+   * startDate = entryYear.startDate
+   * endDate   = entryYear.startDate + programDuration years
+   */
+  private toBatchResponse(batch: BatchWithRelations): MappedBatchResponse {
+    const startDate = batch.entryYear.startDate;
+
+    const endDate = new Date(startDate);
+    endDate.setFullYear(endDate.getFullYear() + batch.programDuration);
+
+    return {
+      id: batch.id,
+      name: batch.name,
+      entryYearId: batch.entryYearId,
+      startDate,
+      endDate,
+      status: batch.status,
+      counts: batch._count,
+    };
   }
 }

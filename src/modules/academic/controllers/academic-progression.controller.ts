@@ -8,6 +8,8 @@ import {
 } from '@nestjs/common';
 import { AcademicProgressionService } from '../services/academic-progression.service';
 import { ImplementProgressionDto } from '../dto/implement-progression.dto';
+import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
+import { PERMISSIONS } from '../../../common/constants/permissions';
 
 @Controller('academics/progression')
 export class AcademicProgressionController {
@@ -15,8 +17,9 @@ export class AcademicProgressionController {
     private readonly progressionService: AcademicProgressionService,
   ) {}
 
-  // GET /academics/progression/preview?academicSessionId=uuid (optional)
+  // Preview Academic Progression
   @Get('preview')
+  @RequirePermissions(PERMISSIONS.STUDENT_ACADEMIC_RECORD_READ)
   getPreview(
     @Query('academicSessionId', new ParseUUIDPipe({ optional: true }))
     academicSessionId?: string,
@@ -24,8 +27,12 @@ export class AcademicProgressionController {
     return this.progressionService.getPreview(academicSessionId);
   }
 
-  // POST /academics/progression/implement
+  // Implement Academic Progression
   @Post('implement')
+  @RequirePermissions(
+    PERMISSIONS.STUDENT_ACADEMIC_RECORD_CREATE,
+    PERMISSIONS.STUDENT_ACADEMIC_RECORD_UPDATE,
+  )
   implement(@Body() dto: ImplementProgressionDto) {
     return this.progressionService.implement(dto);
   }

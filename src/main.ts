@@ -1,10 +1,10 @@
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
+import express from 'express';
 import { AppModule } from './app.module';
+import { createCorsOptionsDelegate } from './common/cors/cors-options';
 import 'dotenv/config';
-
-type CorsOriginCallback = (err: Error | null, allow?: boolean) => void;
 
 const logger = new Logger('Bootstrap');
 
@@ -44,7 +44,11 @@ async function bootstrap() {
 
   const isProduction = process.env.NODE_ENV === 'production';
 
-  const app = await NestFactory.create(AppModule);
+  // Student profile images are posted as base64 JSON. A 2 MB image expands to
+  // roughly 2.7 MB, so allow a bounded 4 MB request body for these payloads.
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
+  app.use(express.json({ limit: '4mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '4mb' }));
 
   app.use(cookieParser());
 
@@ -56,39 +60,7 @@ async function bootstrap() {
     }),
   );
 
-  app.enableCors({
-    origin: (
-      requestOrigin: string | undefined,
-      callback: CorsOriginCallback,
-    ): void => {
-      // No Origin header at all (Postman, curl, server-to-server).
-      // Allowed in development for easier testing, blocked in production.
-      if (!requestOrigin) {
-        if (!isProduction) {
-          callback(null, true);
-        } else {
-          callback(
-            new Error('CORS: request has no Origin header, rejected'),
-            false,
-          );
-        }
-        return;
-      }
-
-      const normalizedRequestOrigin = requestOrigin.replace(/\/$/, '');
-
-      if (corsOrigins.includes(normalizedRequestOrigin)) {
-        callback(null, true);
-      } else {
-        logger.warn(`CORS: blocked request from origin "${requestOrigin}"`);
-        callback(
-          new Error(`CORS: origin "${requestOrigin}" not allowed`),
-          false,
-        );
-      }
-    },
-    credentials: true,
-  });
+  app.enableCors(createCorsOptionsDelegate(corsOrigins, isProduction, logger));
 
   const port = process.env.PORT ?? 3000;
   await app.listen(port);

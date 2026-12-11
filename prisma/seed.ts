@@ -9,11 +9,12 @@ import { seedRolePermissions } from './seed/role-permissions.seed';
 import { seedAdmin } from './seed/admin.seed';
 import { seedSemesters } from './seed/semesters.seed';
 import { seedAssessmentCategories } from './seed/assessment-categories.seed';
+import { seedSystemSettings } from './seed/system-settings.seed';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL?.includes('sslmode=require') 
-    ? { rejectUnauthorized: false } 
+  ssl: process.env.DATABASE_URL?.includes('sslmode=require')
+    ? { rejectUnauthorized: false }
     : undefined,
 });
 
@@ -29,6 +30,7 @@ async function main() {
   await seedAdmin(prisma);
   await seedSemesters(prisma);
   await seedAssessmentCategories(prisma);
+  await seedSystemSettings(prisma);
 
   console.log('\n✅ Database seeding completed successfully.');
 }

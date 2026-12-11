@@ -5,10 +5,15 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { Permission } from '../../../generated/prisma/client.js';
+import { ROLES } from '../../../common/constants/roles';
 
 @Injectable()
 export class RolePermissionService {
   constructor(private readonly prisma: PrismaService) {}
+
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
 
   /**
    * Assign a permission to a role.
@@ -73,5 +78,31 @@ export class RolePermissionService {
     });
 
     return mapping !== null;
+  }
+
+  async replacePermissions(roleId: string, permissionIds: string[]): Promise<void> {
+    const role = await this.prisma.role.findUnique({ where: { id: roleId } });
+    if (!role) throw new NotFoundException(`Role with id ${roleId} not found`);
+    if (role.name === ROLES.ADMIN) {
+      throw new ConflictException('The built-in admin role always retains all permissions');
+    }
+
+    const uniqueIds = [...new Set(permissionIds)];
+    const found = await this.prisma.permission.findMany({
+      where: { id: { in: uniqueIds } },
+      select: { id: true },
+    });
+    if (found.length !== uniqueIds.length) {
+      throw new NotFoundException('One or more permissions were not found');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.rolePermission.deleteMany({ where: { roleId } });
+      if (uniqueIds.length) {
+        await tx.rolePermission.createMany({
+          data: uniqueIds.map((permissionId) => ({ roleId, permissionId })),
+        });
+      }
+    });
   }
 }

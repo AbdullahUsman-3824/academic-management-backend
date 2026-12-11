@@ -21,6 +21,11 @@ export class AcademicService {
     private readonly batchService: BatchService,
   ) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // POST /academics/setup
   /**
    * Setup is the ONLY place year, sessions and batch are created.
    *
@@ -143,6 +148,7 @@ export class AcademicService {
     });
   }
 
+  // GET /academics/overview
   async getOverview() {
     const [
       currentYear,

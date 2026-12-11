@@ -1,9 +1,10 @@
 import {
-  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   MinLength,
+  IsIn,
 } from 'class-validator';
 
 export class CreateUserDto {
@@ -13,13 +14,13 @@ export class CreateUserDto {
 
   @IsString()
   @IsNotEmpty()
-  @MinLength(8)
   password!: string;
 
-  @IsInt()
+  @IsUUID()
   roleId!: string;
 
   @IsString()
   @IsOptional()
+  @IsIn(['active', 'inactive'])
   status?: string;
 }

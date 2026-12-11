@@ -5,10 +5,18 @@ export async function seedSemesters(prisma: PrismaClient) {
   console.log('🎓 Seeding Semesters...');
 
   for (const semester of SEMESTERS) {
+    // The Semester model only stores number/min/max/isActive — pick those
+    // fields so extra keys in the constant (name, displayName) don't break it.
+    const data = {
+      number: semester.number,
+      minCredits: semester.minCredits,
+      maxCredits: semester.maxCredits,
+      isActive: semester.isActive,
+    };
     await prisma.semester.upsert({
       where: { number: semester.number },
-      update: semester,
-      create: semester,
+      update: data,
+      create: data,
     });
   }
 

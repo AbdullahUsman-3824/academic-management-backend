@@ -12,12 +12,41 @@ import { UpdateFacultyDto } from '../dto/update-faculty.dto';
 import { QueryFacultyDto } from '../dto/query-faculty.dto';
 import { UpdateFacultyStatusDto } from '../dto/update-faculty-status.dto';
 import { ROLES } from '../../../../common/constants/roles';
+import { Prisma } from '../../../../generated/prisma/client';
+import {
+  CourseAllocationStatus,
+  CourseEnrollmentStatus,
+} from '../../../../generated/prisma/enums';
 import type {
   FacultyDetail,
-  FacultyListItem,
   PaginatedFaculty,
   TeachingLoad,
 } from '../types/faculty.types';
+import { SystemSettingsService } from '../../../system-settings/system-settings.service';
+import { SETTING_KEYS } from '../../../system-settings/settings.registry';
+
+const normalizeUsernamePart = (value: string) =>
+  value
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s.]/g, '')
+    .trim()
+    .replace(/[\s.]+/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+
+const facultyUsernameBase = (firstName: string, lastName?: string | null) => {
+  const parts = [
+    normalizeUsernamePart(firstName),
+    normalizeUsernamePart(lastName ?? ''),
+  ].filter(Boolean);
+  const base = parts.join('.');
+  if (!base)
+    throw new BadRequestException(
+      'A username could not be generated from the faculty name',
+    );
+  return base;
+};
 
 @Injectable()
 export class FacultyService {
@@ -25,67 +54,39 @@ export class FacultyService {
     private readonly prisma: PrismaService,
     private readonly userService: UserService,
     private readonly roleService: RoleService,
+    private readonly systemSettings: SystemSettingsService,
   ) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // POST /faculty
   async create(dto: CreateFacultyDto): Promise<FacultyDetail> {
-    console.log('[FacultyService.create] Incoming DTO:', {
-      employeeNumber: dto.employeeNumber,
-      firstName: dto.firstName,
-      lastName: dto.lastName,
-      username: dto.username,
-      cnic: dto.cnic,
-    });
-
     const facultyRole = await this.roleService.findByName(ROLES.FACULTY);
-    const defaultPassword =
-      process.env.DEFAULT_FACULTY_PASSWORD || 'faculty123';
-
+    const [defaultPassword, changePassword] = await Promise.all([
+      this.systemSettings.getValue<string>(SETTING_KEYS.facultyPassword),
+      this.systemSettings.getValue<boolean>(SETTING_KEYS.firstPasswordChange),
+    ]);
+    if (!dto.password && !defaultPassword) {
+      throw new BadRequestException(
+        'Configure a default faculty password in System Settings when no password is provided',
+      );
+    }
     return this.prisma.$transaction(async (tx) => {
-      // Normalize employee number and username for consistent checking
-      const normalizedEmployeeNumber = dto.employeeNumber.toUpperCase();
-      const normalizedUsername = (
-        dto.username || dto.employeeNumber
-      ).toLowerCase();
+      const usernameBase =
+        normalizeUsernamePart(dto.username ?? '') ||
+        facultyUsernameBase(dto.firstName, dto.lastName);
+      const usernameFamily = usernameBase.replace(/\.\d+$/, '');
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`faculty-username:${usernameFamily}`}))`;
+      const normalizedUsername = await this.availableUsername(usernameBase, tx);
 
-      console.log('[FacultyService.create] Normalized values:', {
-        normalizedEmployeeNumber,
-        normalizedUsername,
-      });
-
-      // 1. Check for existing records
       const [existingFaculty, existingUser] = await Promise.all([
-        tx.faculty.findFirst({
-          where: {
-            OR: [
-              { employeeNumber: normalizedEmployeeNumber },
-              ...(dto.cnic ? [{ cnic: dto.cnic }] : []),
-            ],
-          },
-        }),
-        tx.user.findUnique({
-          where: {
-            username: normalizedUsername,
-          },
-        }),
+        dto.cnic ? tx.faculty.findUnique({ where: { cnic: dto.cnic } }) : null,
+        tx.user.findUnique({ where: { username: normalizedUsername } }),
       ]);
 
-      console.log('[FacultyService.create] Existing records check:', {
-        existingFaculty: existingFaculty
-          ? {
-              employeeNumber: existingFaculty.employeeNumber,
-              cnic: existingFaculty.cnic,
-            }
-          : null,
-        existingUser: existingUser ? { username: existingUser.username } : null,
-      });
-
-      if (existingFaculty?.employeeNumber === normalizedEmployeeNumber) {
-        throw new ConflictException(
-          `Faculty with employee number ${normalizedEmployeeNumber} already exists`,
-        );
-      }
-
-      if (existingFaculty?.cnic === dto.cnic) {
+      if (existingFaculty) {
         throw new ConflictException(`CNIC ${dto.cnic} is already registered`);
       }
 
@@ -96,23 +97,19 @@ export class FacultyService {
       }
 
       // 2. Create user
-      console.log('[FacultyService.create] Creating user...');
       const user = await this.userService.create(
         {
           username: normalizedUsername,
           password: dto.password || defaultPassword,
           roleId: facultyRole.id,
+          mustChangePassword: changePassword,
         },
         tx,
       );
-      console.log(`[FacultyService.create] User created: ${user.id}`);
-
       // 3. Create faculty
-      console.log('[FacultyService.create] Creating faculty record...');
       const faculty = await tx.faculty.create({
         data: {
           userId: user.id,
-          employeeNumber: normalizedEmployeeNumber,
           firstName: dto.firstName,
           middleName: dto.middleName,
           lastName: dto.lastName,
@@ -128,11 +125,6 @@ export class FacultyService {
           joiningDate: dto.joiningDate ? new Date(dto.joiningDate) : undefined,
         },
       });
-      console.log(`[FacultyService.create] Faculty created: ${faculty.id}`);
-
-      console.log(
-        '[FacultyService.create] Fetching complete faculty details...',
-      );
       // Fetch within the same transaction to ensure data consistency
       const result = await tx.faculty.findUnique({
         where: { id: faculty.id },
@@ -150,16 +142,16 @@ export class FacultyService {
         throw new BadRequestException('Failed to create faculty record');
       }
 
-      console.log('[FacultyService.create] ✅ Success! Returning faculty data');
-      return result as FacultyDetail;
+      return result;
     });
   }
 
+  // GET /faculty
   async findAll(query: QueryFacultyDto): Promise<PaginatedFaculty> {
     const { page = 1, limit = 20, search, status, designation } = query;
     const skip = (page - 1) * limit;
 
-    const where: any = {};
+    const where: Prisma.FacultyWhereInput = {};
 
     if (status) {
       where.status = status;
@@ -171,11 +163,11 @@ export class FacultyService {
 
     if (search) {
       where.OR = [
-        { employeeNumber: { contains: search, mode: 'insensitive' } },
         { firstName: { contains: search, mode: 'insensitive' } },
         { lastName: { contains: search, mode: 'insensitive' } },
         { email: { contains: search, mode: 'insensitive' } },
         { cnic: { contains: search, mode: 'insensitive' } },
+        { user: { username: { contains: search, mode: 'insensitive' } } },
       ];
     }
 
@@ -187,7 +179,7 @@ export class FacultyService {
         orderBy: { createdAt: 'desc' },
         select: {
           id: true,
-          employeeNumber: true,
+          user: { select: { username: true } },
           firstName: true,
           middleName: true,
           lastName: true,
@@ -204,7 +196,10 @@ export class FacultyService {
     ]);
 
     return {
-      data: data as FacultyListItem[],
+      data: data.map(({ user, ...faculty }) => ({
+        ...faculty,
+        username: user.username,
+      })),
       meta: {
         page,
         limit,
@@ -214,6 +209,7 @@ export class FacultyService {
     };
   }
 
+  // GET /faculty/:id
   async findOne(id: string): Promise<FacultyDetail> {
     const faculty = await this.prisma.faculty.findUnique({
       where: { id },
@@ -234,26 +230,7 @@ export class FacultyService {
     return faculty;
   }
 
-  async findByUserId(userId: string): Promise<FacultyDetail> {
-    const faculty = await this.prisma.faculty.findUnique({
-      where: { userId },
-      include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-          },
-        },
-      },
-    });
-
-    if (!faculty) {
-      throw new NotFoundException('Faculty profile not found');
-    }
-
-    return faculty as FacultyDetail;
-  }
-
+  // PATCH /faculty/:id
   async update(id: string, dto: UpdateFacultyDto): Promise<FacultyDetail> {
     const faculty = await this.findOne(id);
 
@@ -289,26 +266,13 @@ export class FacultyService {
     return this.findOne(id);
   }
 
-  async updateStatus(
-    id: string,
-    dto: UpdateFacultyStatusDto,
-  ): Promise<FacultyDetail> {
-    await this.findOne(id);
-
-    await this.prisma.faculty.update({
-      where: { id },
-      data: { status: dto.status },
-    });
-
-    return this.findOne(id);
-  }
-
+  // DELETE /faculty/:id
   async remove(id: string): Promise<{ message: string; id: string }> {
     await this.findOne(id);
 
     // Check if faculty has any active allocations
     const allocations = await this.prisma.courseAllocation.count({
-      where: { facultyId: id, status: 'active' },
+      where: { facultyId: id, status: CourseAllocationStatus.ACTIVE },
     });
 
     if (allocations > 0) {
@@ -329,15 +293,68 @@ export class FacultyService {
     };
   }
 
+  // GET /faculty/username-preview
+  async previewUsername(
+    firstName: string,
+    lastName?: string,
+    customUsername?: string,
+  ) {
+    const base =
+      normalizeUsernamePart(customUsername ?? '') ||
+      facultyUsernameBase(firstName, lastName);
+    return { username: await this.availableUsername(base, this.prisma) };
+  }
+
+  // GET /faculty/me
+  // GET /faculty/me/teaching-load
+  // GET /faculty/me/allocations/:allocationId
+  // GET /faculty/me/allocations/:allocationId/students
+  async findByUserId(userId: string): Promise<FacultyDetail> {
+    const faculty = await this.prisma.faculty.findUnique({
+      where: { userId },
+      include: {
+        user: {
+          select: {
+            id: true,
+            username: true,
+          },
+        },
+      },
+    });
+
+    if (!faculty) {
+      throw new NotFoundException('Faculty profile not found');
+    }
+
+    return faculty;
+  }
+
+  // PATCH /faculty/:id/status
+  async updateStatus(
+    id: string,
+    dto: UpdateFacultyStatusDto,
+  ): Promise<FacultyDetail> {
+    await this.findOne(id);
+
+    await this.prisma.faculty.update({
+      where: { id },
+      data: { status: dto.status },
+    });
+
+    return this.findOne(id);
+  }
+
+  // GET /faculty/me/teaching-load
+  // GET /faculty/:id/teaching-load
   async getTeachingLoad(
     id: string,
     academicSessionId?: string,
   ): Promise<TeachingLoad> {
     await this.findOne(id);
 
-    const where: any = {
+    const where: Prisma.CourseAllocationWhereInput = {
       facultyId: id,
-      status: 'active',
+      status: CourseAllocationStatus.ACTIVE,
     };
 
     if (academicSessionId) {
@@ -347,7 +364,7 @@ export class FacultyService {
     const allocations = await this.prisma.courseAllocation.findMany({
       where,
       include: {
-        course: true,
+        batchCourseAssignment: { include: { course: true, semester: true } },
         section: {
           include: {
             batch: true,
@@ -358,7 +375,8 @@ export class FacultyService {
     });
 
     const totalCreditHours = allocations.reduce(
-      (sum, alloc) => sum + (alloc.course.creditHours || 0),
+      (sum, alloc) =>
+        sum + (alloc.batchCourseAssignment.course.creditHours || 0),
       0,
     );
 
@@ -369,11 +387,12 @@ export class FacultyService {
     };
   }
 
+  // GET /faculty/me/allocations/:allocationId
   async getAllocationDetails(facultyId: string, allocationId: string) {
     const allocation = await this.prisma.courseAllocation.findUnique({
       where: { id: allocationId },
       include: {
-        course: true,
+        batchCourseAssignment: { include: { course: true, semester: true } },
         section: {
           include: {
             batch: true,
@@ -385,7 +404,7 @@ export class FacultyService {
             id: true,
             firstName: true,
             lastName: true,
-            employeeNumber: true,
+            user: { select: { username: true } },
           },
         },
       },
@@ -403,22 +422,10 @@ export class FacultyService {
     const studentCount = await this.prisma.courseEnrollment.count({
       where: {
         OR: [
-          // Regular students from this section
-          {
-            courseId: allocation.courseId,
-            studentAcademicRecord: {
-              sectionId: allocation.sectionId,
-              semesterNumber: allocation.semesterNumber,
-              academicSessionId: allocation.academicSessionId,
-            },
-          },
-          // Extra course students explicitly assigned to this allocation
-          {
-            allocationId: allocationId,
-            isExtra: true,
-          },
+          { allocationId, isExtra: false },
+          { allocationId, isExtra: true },
         ],
-        status: 'enrolled',
+        status: CourseEnrollmentStatus.ENROLLED,
       },
     });
 
@@ -428,6 +435,7 @@ export class FacultyService {
     };
   }
 
+  // GET /faculty/me/allocations/:allocationId/students
   async getAllocationStudents(facultyId: string, allocationId: string) {
     const allocation = await this.prisma.courseAllocation.findUnique({
       where: { id: allocationId },
@@ -444,22 +452,10 @@ export class FacultyService {
     const enrollments = await this.prisma.courseEnrollment.findMany({
       where: {
         OR: [
-          // Regular students from this section
-          {
-            courseId: allocation.courseId,
-            studentAcademicRecord: {
-              sectionId: allocation.sectionId,
-              semesterNumber: allocation.semesterNumber,
-              academicSessionId: allocation.academicSessionId,
-            },
-          },
-          // Extra course students explicitly assigned to this allocation
-          {
-            allocationId: allocationId,
-            isExtra: true,
-          },
+          { allocationId, isExtra: false },
+          { allocationId, isExtra: true },
         ],
-        status: 'enrolled',
+        status: CourseEnrollmentStatus.ENROLLED,
       },
       include: {
         studentAcademicRecord: {
@@ -492,5 +488,23 @@ export class FacultyService {
       status: enrollment.status,
       student: enrollment.studentAcademicRecord.student,
     }));
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
+  private async availableUsername(base: string, client: any): Promise<string> {
+    const existing = await client.user.findMany({
+      where: { username: { startsWith: base } },
+      select: { username: true },
+    });
+    const used = new Set<string>(
+      existing.map((user: { username: string }) => user.username),
+    );
+    if (!used.has(base)) return base;
+    let suffix = 2;
+    while (used.has(`${base}.${suffix}`)) suffix += 1;
+    return `${base}.${suffix}`;
   }
 }

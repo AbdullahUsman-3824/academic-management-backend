@@ -17,6 +17,8 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { StudentsService } from '../services/students.service';
+import { EnrollmentsService } from '../../../courses-management/enrollments/services/enrollments.service';
+import { StudentCourseEnrollmentsQueryDto } from '../../../courses-management/enrollments/dto/course-enrollment-query.dto';
 import { CreateStudentDto } from '../dto/create-student.dto';
 import { UpdateStudentDto } from '../dto/update-student.dto';
 import { UpdateStudentStatusDto } from '../dto/update-student-status.dto';
@@ -25,21 +27,26 @@ import { QueryStudentMarksDto } from '../dto/query-student-marks.dto';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 import type { SafeUser } from '../../../../common/types/user';
 import { CurrentUser } from '../../../../common/decorators/current-user.decorator';
+import { RequirePermissions } from '../../../../common/decorators/require-permissions.decorator';
+import { PERMISSIONS } from '../../../../common/constants/permissions';
 
 @Controller('students')
 @UseGuards(JwtAuthGuard)
 export class StudentsController {
-  constructor(private readonly studentsService: StudentsService) {}
+  constructor(
+    private readonly studentsService: StudentsService,
+    private readonly enrollmentsService: EnrollmentsService,
+  ) {}
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  ADMIN / STAFF ROUTES
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  // ── 1. Enroll single student ──────────────────────────────────────────────
+  // Create Student
   @Post()
+  @RequirePermissions(PERMISSIONS.STUDENT_CREATE)
   @HttpCode(HttpStatus.CREATED)
-  async create(@Body() dto: CreateStudentDto) {
-    const data = await this.studentsService.create(dto);
+  async create(
+    @Body() dto: CreateStudentDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.studentsService.create(dto, user.id);
     return {
       success: true,
       message: 'Student enrolled successfully',
@@ -47,8 +54,9 @@ export class StudentsController {
     };
   }
 
-  // ── 2. List / search / filter ─────────────────────────────────────────────
+  // Get All Students
   @Get()
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
   async findAll(@Query() query: QueryStudentsDto) {
     const result = await this.studentsService.list(query);
     return {
@@ -58,8 +66,51 @@ export class StudentsController {
     };
   }
 
-  // ── 3. Bulk enrollment ────────────────────────────────────────────────────
+  // Get Student Options
+  @Get('options')
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
+  async getStudentOptions() {
+    const data = await this.studentsService.listOptions();
+    return { success: true, data };
+  }
+
+  // Get My Student Info
+  @Get('me')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
+  async getMe(@CurrentUser() user: SafeUser) {
+    const data = await this.studentsService.getMe(user.id);
+    return { success: true, data };
+  }
+
+  // Get Student By ID
+  @Get(':id')
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
+  async findOne(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.studentsService.findOne(id);
+    return {
+      success: true,
+      data,
+    };
+  }
+
+  // Update Student
+  @Patch(':id')
+  @RequirePermissions(PERMISSIONS.STUDENT_UPDATE)
+  async update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateStudentDto,
+  ) {
+    const data = await this.studentsService.update(id, dto);
+    return {
+      success: true,
+      message: 'Student updated successfully',
+      data,
+    };
+  }
+
+  // Bulk Enroll Students
   @Post('bulk')
+  @RequirePermissions(PERMISSIONS.STUDENT_CREATE)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB
@@ -87,8 +138,9 @@ export class StudentsController {
     };
   }
 
-  // ── 4. Download bulk template ─────────────────────────────────────────────
+  // Download Bulk Enrollment Template
   @Get('bulk/template')
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
   async downloadTemplate(@Res() res: Response) {
     const buffer = await this.studentsService.getBulkTemplate();
 
@@ -103,33 +155,25 @@ export class StudentsController {
     res.end(buffer);
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  STUDENT SELF-SERVICE ROUTES  (students/me/*)
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  // ── 5. Basic info  ─────────────────────────────────────────────────────────
-  @Get('me')
-  async getMe(@CurrentUser() user: SafeUser) {
-    const data = await this.studentsService.getMe(user.id);
-    return { success: true, data };
-  }
-
-  // ── 6. Dashboard  ──────────────────────────────────────────────────────────
+  // Get My Dashboard
   @Get('me/dashboard')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   async getMyDashboard(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyDashboard(user.id);
     return { success: true, data };
   }
 
-  // ── 6.5. Courses List ─────────────────────────────────────────────────────
+  // Get My Course Options
   @Get('me/course-options')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   async getMyCoursesOptions(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyCourseOptions(user.id);
     return { success: true, data };
   }
 
-  // ── 7. Marks (all courses + filters) ──────────────────────────────────────
+  // Get My Marks
   @Get('me/marks')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ, PERMISSIONS.STUDENT_MARK_READ)
   async getMyMarks(
     @CurrentUser() user: SafeUser,
     @Query() query: QueryStudentMarksDto,
@@ -138,57 +182,50 @@ export class StudentsController {
     return { success: true, data };
   }
 
-  // ── 8. Results / Transcript ───────────────────────────────────────────────
+  // Get My Results
   @Get('me/results')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   async getMyResults(@CurrentUser() user: SafeUser) {
-    // const data = await this.studentsService.getMyResults(user.id);
-    // return { success: true, data };
+    const data = await this.studentsService.getMyResults(user.id);
+    return { success: true, data };
   }
 
-  // ── 9. Fees ───────────────────────────────────────────────────────────────
-  @Get('me/fees')
-  async getMyFees(@CurrentUser() user: SafeUser) {
-    // const data = await this.studentsService.getMyFees(user.id);
-    // return { success: true, data };
-  }
-
-  // ── 10. Detailed Profile ──────────────────────────────────────────────────
+  // Get My Profile
   @Get('me/profile')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   async getMyProfile(@CurrentUser() user: SafeUser) {
     const data = await this.studentsService.getMyProfile(user.id);
     return { success: true, data };
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  PARAMETRIC ROUTES (must come after static routes)
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  // ── 11. Get one student ───────────────────────────────────────────────────
-  @Get(':id')
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const data = await this.studentsService.findOne(id);
-    return {
-      success: true,
-      data,
-    };
+  // Get Student Academic History
+  @Get(':id/academic-history')
+  @RequirePermissions(
+    PERMISSIONS.STUDENT_READ,
+    PERMISSIONS.STUDENT_ACADEMIC_RECORD_READ,
+  )
+  async getAcademicHistory(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.studentsService.getAcademicHistory(id);
+    return { success: true, data };
   }
 
-  // ── 12. Update profile ────────────────────────────────────────────────────
-  @Patch(':id')
-  async update(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: UpdateStudentDto,
+  // Get Student Course Enrollments
+  @Get(':studentId/course-enrollments')
+  @RequirePermissions(PERMISSIONS.STUDENT_READ, PERMISSIONS.COURSE_ENROLLMENT_READ)
+  async getCourseEnrollments(
+    @Param('studentId', ParseUUIDPipe) studentId: string,
+    @Query() query: StudentCourseEnrollmentsQueryDto,
   ) {
-    const data = await this.studentsService.update(id, dto);
-    return {
-      success: true,
-      message: 'Student updated successfully',
-      data,
-    };
+    const result = await this.enrollmentsService.getStudentCourseEnrollments(
+      studentId,
+      query,
+    );
+    return { success: true, ...result };
   }
 
-  // ── 13. Update status only ────────────────────────────────────────────────
+  // Update Student Status
   @Patch(':id/status')
+  @RequirePermissions(PERMISSIONS.STUDENT_UPDATE)
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateStudentStatusDto,
