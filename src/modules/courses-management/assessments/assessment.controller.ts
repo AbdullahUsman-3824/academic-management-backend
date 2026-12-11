@@ -39,6 +39,33 @@ export class AssessmentController {
     return { success: true, data };
   }
 
+  // Update Assessment
+  @RequirePermissions(PERMISSIONS.ASSESSMENT_UPDATE)
+  @Put(':id')
+  async updateAssessment(
+    @Param('id') id: string,
+    @Body() dto: UpdateAssessmentDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.assessmentService.updateAssessment(
+      id,
+      dto,
+      user.id,
+    );
+    return { success: true, data };
+  }
+
+  // Delete Assessment
+  @RequirePermissions(PERMISSIONS.ASSESSMENT_DELETE)
+  @Delete(':id')
+  async deleteAssessment(
+    @Param('id') id: string,
+    @CurrentUser() user: SafeUser,
+  ) {
+    await this.assessmentService.deleteAssessment(id, user.id);
+    return { success: true, message: 'Assessment deleted successfully' };
+  }
+
   // Get All Assessment Categories
   @RequirePermissions(PERMISSIONS.ASSESSMENT_READ)
   @Get('categories')
@@ -70,33 +97,6 @@ export class AssessmentController {
   ) {
     const data = await this.assessmentService.getAssessmentDetails(id, user.id);
     return { success: true, data };
-  }
-
-  // Update Assessment
-  @RequirePermissions(PERMISSIONS.ASSESSMENT_UPDATE)
-  @Put(':id')
-  async updateAssessment(
-    @Param('id') id: string,
-    @Body() dto: UpdateAssessmentDto,
-    @CurrentUser() user: SafeUser,
-  ) {
-    const data = await this.assessmentService.updateAssessment(
-      id,
-      dto,
-      user.id,
-    );
-    return { success: true, data };
-  }
-
-  // Delete Assessment
-  @RequirePermissions(PERMISSIONS.ASSESSMENT_DELETE)
-  @Delete(':id')
-  async deleteAssessment(
-    @Param('id') id: string,
-    @CurrentUser() user: SafeUser,
-  ) {
-    await this.assessmentService.deleteAssessment(id, user.id);
-    return { success: true, message: 'Assessment deleted successfully' };
   }
 
   // Bulk Mark Entry

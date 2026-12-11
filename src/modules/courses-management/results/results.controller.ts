@@ -27,7 +27,7 @@ import { PERMISSIONS } from '../../../common/constants/permissions';
 export class ResultsController {
   constructor(private readonly resultsService: ResultsService) {}
 
-  // Download Bulk Result Entry Workbook (all batches, with existing results)
+  // Download Bulk Result Entry Workbook
   @Get('bulk-entry')
   @RequirePermissions(PERMISSIONS.RESULT_READ)
   async downloadBulkEntryTemplate(
@@ -72,6 +72,7 @@ export class ResultsController {
     };
   }
 
+  // Get Eligible Batches
   @Get('eligible-batches')
   @RequirePermissions(PERMISSIONS.RESULT_READ)
   async getEligibleBatches(
@@ -83,6 +84,7 @@ export class ResultsController {
     return { success: true, data };
   }
 
+  // Preview Batch Results
   @Get('batches/:batchId/preview')
   @RequirePermissions(PERMISSIONS.RESULT_READ)
   async previewBatchResults(
@@ -97,6 +99,7 @@ export class ResultsController {
     return { success: true, data };
   }
 
+  // Finalize Batch Results
   @Post('batch/:batchId/finalize')
   @RequirePermissions(PERMISSIONS.RESULT_FINALIZE)
   async finalizeBatchResults(
@@ -119,6 +122,7 @@ export class ResultsController {
     };
   }
 
+  // Get Batch Result History
   @Get('batches/:batchId/history')
   @RequirePermissions(PERMISSIONS.RESULT_READ)
   async getBatchResultHistory(

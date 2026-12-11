@@ -32,35 +32,11 @@ type TxClient = Prisma.TransactionClient;
 export class ScholarshipsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  private validateValue(type: ScholarshipType, value: number) {
-    if (type === ScholarshipType.PERCENTAGE && (value < 0 || value > 100)) {
-      throw new BadRequestException('A percentage scholarship must be 0–100');
-    }
-  }
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
-  private validateScope(scope: ScholarshipScope, componentCode?: string | null) {
-    if (scope === ScholarshipScope.COMPONENT && !componentCode?.trim()) {
-      throw new BadRequestException(
-        'A component-scoped scholarship needs a componentCode',
-      );
-    }
-  }
-
-  private async assertSemesters(
-    client: TxClient | PrismaService,
-    ids: Array<string | undefined>,
-  ) {
-    const real = ids.filter((x): x is string => Boolean(x));
-    if (real.length === 0) return;
-    const found = await client.semester.findMany({
-      where: { id: { in: real } },
-      select: { id: true },
-    });
-    if (found.length !== new Set(real).size) {
-      throw new BadRequestException('One or more semester IDs are invalid');
-    }
-  }
-
+  // POST /finance/scholarships
   async create(dto: GrantScholarshipDto, actorId?: string) {
     const student = await this.prisma.student.findUnique({
       where: { id: dto.studentId },
@@ -124,6 +100,235 @@ export class ScholarshipsService {
       },
       { timeout: 30_000 },
     );
+  }
+
+  // GET /finance/scholarships
+  async findAll(query: QueryScholarshipsDto) {
+    const page = Math.max(1, query.page ?? 1);
+    const limit = Math.min(100, Math.max(1, query.limit ?? 20));
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.ScholarshipWhereInput = {
+      ...(query.studentId && { studentId: query.studentId }),
+      ...(query.status && { status: query.status }),
+      ...(query.recurring !== undefined && { recurring: query.recurring }),
+    };
+
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.scholarship.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          student: {
+            select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
+          },
+          effectiveFromSemester: { select: { number: true } },
+          effectiveUntilSemester: { select: { number: true } },
+          approvedBy: { select: { username: true } },
+        },
+      }),
+      this.prisma.scholarship.count({ where }),
+    ], { timeout: 20_000 });
+
+    return {
+      data,
+      meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
+    };
+  }
+
+  // GET /finance/scholarships/:id
+  async findOne(id: string) {
+    const scholarship = await this.prisma.scholarship.findUnique({
+      where: { id },
+      include: {
+        student: {
+          select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
+        },
+        effectiveFromSemester: { select: { number: true } },
+        effectiveUntilSemester: { select: { number: true } },
+        approvedBy: { select: { username: true } },
+      },
+    });
+    if (!scholarship) throw new NotFoundException('Scholarship not found');
+    return scholarship;
+  }
+
+  // PATCH /finance/scholarships/:id
+  async update(id: string, dto: UpdateScholarshipDto, actorId?: string) {
+    const existing = await this.prisma.scholarship.findUnique({
+      where: { id },
+      select: { id: true, type: true, scope: true },
+    });
+    if (!existing) throw new NotFoundException('Scholarship not found');
+
+    if (dto.value !== undefined) {
+      this.validateValue(dto.type ?? existing.type, dto.value);
+    }
+    if (dto.scope !== undefined || dto.componentCode !== undefined) {
+      this.validateScope(
+        dto.scope ?? existing.scope,
+        dto.componentCode ?? undefined,
+      );
+    }
+    await this.assertSemesters(this.prisma, [
+      dto.effectiveFromSemesterId ?? undefined,
+      dto.effectiveUntilSemesterId ?? undefined,
+    ]);
+
+    return this.prisma.$transaction(async (tx) => {
+      const scholarship = await tx.scholarship.update({
+        where: { id },
+        data: {
+          ...(dto.title !== undefined && { title: dto.title.trim() }),
+          ...(dto.type !== undefined && { type: dto.type }),
+          ...(dto.value !== undefined && { value: dto.value }),
+          ...(dto.scope !== undefined && { scope: dto.scope }),
+          ...(dto.componentCode !== undefined && {
+            componentCode: dto.componentCode?.trim() ?? null,
+          }),
+          ...(dto.recurring !== undefined && { recurring: dto.recurring }),
+          ...(dto.effectiveFromSemesterId !== undefined && {
+            effectiveFromSemesterId: dto.effectiveFromSemesterId ?? null,
+          }),
+          ...(dto.effectiveUntilSemesterId !== undefined && {
+            effectiveUntilSemesterId: dto.effectiveUntilSemesterId ?? null,
+          }),
+          ...(dto.status !== undefined && {
+            status: dto.status,
+            ...(dto.status === ScholarshipStatus.ACTIVE && {
+              approvedAt: new Date(),
+            }),
+          }),
+          ...(dto.reason !== undefined && { reason: dto.reason?.trim() ?? null }),
+        },
+      });
+
+      await tx.auditLog.create({
+        data: auditEntry({
+          entity: 'Scholarship',
+          entityId: scholarship.id,
+          action: 'update',
+          actorId,
+          amount: scholarship.value?.toString(),
+        }),
+      });
+
+      return scholarship;
+    });
+  }
+
+  // GET /finance/scholarships/current-fee
+  /**
+   * The fee the student is currently carrying — shown in the grant dialog so
+   * finance can see the "previous fee" before setting the new payable amount.
+   */
+  async currentFee(studentId: string) {
+    const student = await this.prisma.student.findUnique({
+      where: { id: studentId },
+      select: { id: true },
+    });
+    if (!student) throw new NotFoundException('Student not found');
+
+    const record = await this.prisma.studentFeeRecord.findFirst({
+      where: {
+        studentId,
+        status: {
+          in: [
+            FeeRecordStatus.PENDING,
+            FeeRecordStatus.PARTIAL,
+            FeeRecordStatus.OVERDUE,
+          ],
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        totalAmount: true,
+        discountAmount: true,
+        paidAmount: true,
+        netAmount: true,
+        installmentCount: true,
+        status: true,
+        batchFeePlan: { select: { name: true } },
+        studentAcademicRecord: {
+          select: { semester: { select: { number: true } } },
+        },
+      },
+    });
+
+    if (!record) return null;
+
+    return {
+      recordId: record.id,
+      planName: record.batchFeePlan?.name ?? null,
+      semesterNumber: record.studentAcademicRecord?.semester?.number ?? null,
+      totalAmount: record.totalAmount.toString(),
+      discountAmount: record.discountAmount.toString(),
+      paidAmount: record.paidAmount.toString(),
+      currentPayable: record.netAmount.toString(),
+      installmentCount: record.installmentCount,
+      status: record.status,
+    };
+  }
+
+  // POST /finance/scholarships/:id/revoke
+  async revoke(id: string, actorId?: string) {
+    const existing = await this.prisma.scholarship.findUnique({
+      where: { id },
+      select: { id: true },
+    });
+    if (!existing) throw new NotFoundException('Scholarship not found');
+
+    return this.prisma.$transaction(async (tx) => {
+      const scholarship = await tx.scholarship.update({
+        where: { id },
+        data: { status: ScholarshipStatus.REVOKED },
+      });
+      await tx.auditLog.create({
+        data: auditEntry({
+          entity: 'Scholarship',
+          entityId: scholarship.id,
+          action: 'revoke',
+          actorId,
+        }),
+      });
+      return scholarship;
+    });
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
+  private validateValue(type: ScholarshipType, value: number) {
+    if (type === ScholarshipType.PERCENTAGE && (value < 0 || value > 100)) {
+      throw new BadRequestException('A percentage scholarship must be 0–100');
+    }
+  }
+
+  private validateScope(scope: ScholarshipScope, componentCode?: string | null) {
+    if (scope === ScholarshipScope.COMPONENT && !componentCode?.trim()) {
+      throw new BadRequestException(
+        'A component-scoped scholarship needs a componentCode',
+      );
+    }
+  }
+
+  private async assertSemesters(
+    client: TxClient | PrismaService,
+    ids: Array<string | undefined>,
+  ) {
+    const real = ids.filter((x): x is string => Boolean(x));
+    if (real.length === 0) return;
+    const found = await client.semester.findMany({
+      where: { id: { in: real } },
+      select: { id: true },
+    });
+    if (found.length !== new Set(real).size) {
+      throw new BadRequestException('One or more semester IDs are invalid');
+    }
   }
 
   /**
@@ -251,196 +456,5 @@ export class ScholarshipsService {
       discountAmount: paisaToAmount(newDiscountPaisa),
       status: nextStatus,
     };
-  }
-
-  /**
-   * The fee the student is currently carrying — shown in the grant dialog so
-   * finance can see the "previous fee" before setting the new payable amount.
-   */
-  async currentFee(studentId: string) {
-    const student = await this.prisma.student.findUnique({
-      where: { id: studentId },
-      select: { id: true },
-    });
-    if (!student) throw new NotFoundException('Student not found');
-
-    const record = await this.prisma.studentFeeRecord.findFirst({
-      where: {
-        studentId,
-        status: {
-          in: [
-            FeeRecordStatus.PENDING,
-            FeeRecordStatus.PARTIAL,
-            FeeRecordStatus.OVERDUE,
-          ],
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        totalAmount: true,
-        discountAmount: true,
-        paidAmount: true,
-        netAmount: true,
-        installmentCount: true,
-        status: true,
-        batchFeePlan: { select: { name: true } },
-        studentAcademicRecord: {
-          select: { semester: { select: { number: true } } },
-        },
-      },
-    });
-
-    if (!record) return null;
-
-    return {
-      recordId: record.id,
-      planName: record.batchFeePlan?.name ?? null,
-      semesterNumber: record.studentAcademicRecord?.semester?.number ?? null,
-      totalAmount: record.totalAmount.toString(),
-      discountAmount: record.discountAmount.toString(),
-      paidAmount: record.paidAmount.toString(),
-      currentPayable: record.netAmount.toString(),
-      installmentCount: record.installmentCount,
-      status: record.status,
-    };
-  }
-
-  async findAll(query: QueryScholarshipsDto) {
-    const page = Math.max(1, query.page ?? 1);
-    const limit = Math.min(100, Math.max(1, query.limit ?? 20));
-    const skip = (page - 1) * limit;
-
-    const where: Prisma.ScholarshipWhereInput = {
-      ...(query.studentId && { studentId: query.studentId }),
-      ...(query.status && { status: query.status }),
-      ...(query.recurring !== undefined && { recurring: query.recurring }),
-    };
-
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.scholarship.findMany({
-        where,
-        skip,
-        take: limit,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          student: {
-            select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
-          },
-          effectiveFromSemester: { select: { number: true } },
-          effectiveUntilSemester: { select: { number: true } },
-          approvedBy: { select: { username: true } },
-        },
-      }),
-      this.prisma.scholarship.count({ where }),
-    ], { timeout: 20_000 });
-
-    return {
-      data,
-      meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
-    };
-  }
-
-  async findOne(id: string) {
-    const scholarship = await this.prisma.scholarship.findUnique({
-      where: { id },
-      include: {
-        student: {
-          select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
-        },
-        effectiveFromSemester: { select: { number: true } },
-        effectiveUntilSemester: { select: { number: true } },
-        approvedBy: { select: { username: true } },
-      },
-    });
-    if (!scholarship) throw new NotFoundException('Scholarship not found');
-    return scholarship;
-  }
-
-  async update(id: string, dto: UpdateScholarshipDto, actorId?: string) {
-    const existing = await this.prisma.scholarship.findUnique({
-      where: { id },
-      select: { id: true, type: true, scope: true },
-    });
-    if (!existing) throw new NotFoundException('Scholarship not found');
-
-    if (dto.value !== undefined) {
-      this.validateValue(dto.type ?? existing.type, dto.value);
-    }
-    if (dto.scope !== undefined || dto.componentCode !== undefined) {
-      this.validateScope(
-        dto.scope ?? existing.scope,
-        dto.componentCode ?? undefined,
-      );
-    }
-    await this.assertSemesters(this.prisma, [
-      dto.effectiveFromSemesterId ?? undefined,
-      dto.effectiveUntilSemesterId ?? undefined,
-    ]);
-
-    return this.prisma.$transaction(async (tx) => {
-      const scholarship = await tx.scholarship.update({
-        where: { id },
-        data: {
-          ...(dto.title !== undefined && { title: dto.title.trim() }),
-          ...(dto.type !== undefined && { type: dto.type }),
-          ...(dto.value !== undefined && { value: dto.value }),
-          ...(dto.scope !== undefined && { scope: dto.scope }),
-          ...(dto.componentCode !== undefined && {
-            componentCode: dto.componentCode?.trim() ?? null,
-          }),
-          ...(dto.recurring !== undefined && { recurring: dto.recurring }),
-          ...(dto.effectiveFromSemesterId !== undefined && {
-            effectiveFromSemesterId: dto.effectiveFromSemesterId ?? null,
-          }),
-          ...(dto.effectiveUntilSemesterId !== undefined && {
-            effectiveUntilSemesterId: dto.effectiveUntilSemesterId ?? null,
-          }),
-          ...(dto.status !== undefined && {
-            status: dto.status,
-            ...(dto.status === ScholarshipStatus.ACTIVE && {
-              approvedAt: new Date(),
-            }),
-          }),
-          ...(dto.reason !== undefined && { reason: dto.reason?.trim() ?? null }),
-        },
-      });
-
-      await tx.auditLog.create({
-        data: auditEntry({
-          entity: 'Scholarship',
-          entityId: scholarship.id,
-          action: 'update',
-          actorId,
-          amount: scholarship.value?.toString(),
-        }),
-      });
-
-      return scholarship;
-    });
-  }
-
-  async revoke(id: string, actorId?: string) {
-    const existing = await this.prisma.scholarship.findUnique({
-      where: { id },
-      select: { id: true },
-    });
-    if (!existing) throw new NotFoundException('Scholarship not found');
-
-    return this.prisma.$transaction(async (tx) => {
-      const scholarship = await tx.scholarship.update({
-        where: { id },
-        data: { status: ScholarshipStatus.REVOKED },
-      });
-      await tx.auditLog.create({
-        data: auditEntry({
-          entity: 'Scholarship',
-          entityId: scholarship.id,
-          action: 'revoke',
-          actorId,
-        }),
-      });
-      return scholarship;
-    });
   }
 }

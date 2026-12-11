@@ -22,34 +22,11 @@ import {
 export class AssessmentService {
   constructor(private prisma: PrismaService) {}
 
-  // Get all assessment categories
-  async getAssessmentCategories() {
-    return this.prisma.assessmentCategory.findMany({
-      where: { isActive: true },
-      orderBy: { displayOrder: 'asc' },
-    });
-  }
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
-  // Get assessments for a specific allocation (course)
-  async getAssessmentsByAllocation(
-    allocationId: string,
-    facultyUserId: string,
-  ) {
-    // Verify faculty owns this allocation
-    await this.verifyAllocationOwnership(allocationId, facultyUserId);
-
-    return this.prisma.assessment.findMany({
-      where: { courseAllocationId: allocationId },
-      include: {
-        assessmentCategory: true,
-        _count: {
-          select: { studentMarks: true },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-  }
-
+  // POST /faculty/assessments
   // Create a new assessment
   async createAssessment(dto: CreateAssessmentDto, facultyUserId: string) {
     // Verify faculty owns this allocation
@@ -82,6 +59,7 @@ export class AssessmentService {
     });
   }
 
+  // PUT /faculty/assessments/:id
   // Update assessment
   async updateAssessment(
     assessmentId: string,
@@ -122,6 +100,7 @@ export class AssessmentService {
     });
   }
 
+  // DELETE /faculty/assessments/:id
   // Delete assessment
   async deleteAssessment(assessmentId: string, facultyUserId: string) {
     const assessment = await this.prisma.assessment.findUnique({
@@ -148,6 +127,37 @@ export class AssessmentService {
     });
   }
 
+  // GET /faculty/assessments/categories
+  // Get all assessment categories
+  async getAssessmentCategories() {
+    return this.prisma.assessmentCategory.findMany({
+      where: { isActive: true },
+      orderBy: { displayOrder: 'asc' },
+    });
+  }
+
+  // GET /faculty/assessments/allocation/:allocationId
+  // Get assessments for a specific allocation (course)
+  async getAssessmentsByAllocation(
+    allocationId: string,
+    facultyUserId: string,
+  ) {
+    // Verify faculty owns this allocation
+    await this.verifyAllocationOwnership(allocationId, facultyUserId);
+
+    return this.prisma.assessment.findMany({
+      where: { courseAllocationId: allocationId },
+      include: {
+        assessmentCategory: true,
+        _count: {
+          select: { studentMarks: true },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  // GET /faculty/assessments/:id/details
   // Get assessment details with student marks
   async getAssessmentDetails(assessmentId: string, facultyUserId: string) {
     const assessment = await this.prisma.assessment.findUnique({
@@ -220,6 +230,7 @@ export class AssessmentService {
     };
   }
 
+  // POST /faculty/assessments/marks/bulk
   // Bulk mark entry
   async bulkMarkEntry(dto: BulkMarkEntryDto, facultyUserId: string) {
     const assessment = await this.prisma.assessment.findUnique({
@@ -290,6 +301,7 @@ export class AssessmentService {
     });
   }
 
+  // PUT /faculty/assessments/:assessmentId/marks/:studentId
   // Update single student mark
   async updateStudentMark(
     assessmentId: string,
@@ -356,6 +368,7 @@ export class AssessmentService {
     });
   }
 
+  // POST /faculty/assessments/:id/submit
   // Submit assessment (lock it)
   async submitAssessment(assessmentId: string, facultyUserId: string) {
     const assessment = await this.prisma.assessment.findUnique({
@@ -383,6 +396,10 @@ export class AssessmentService {
       where: { id: assessmentId },
     });
   }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
 
   /** Atomically claim the draft row so submitting cannot race with mark writes. */
   private async lockDraftAssessment(

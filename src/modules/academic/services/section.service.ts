@@ -32,9 +32,12 @@ const IMMUTABLE_RESULT_STATUSES: CourseEnrollmentStatus[] = [
 export class SectionService {
   constructor(private readonly prisma: PrismaService, private readonly systemSettings: SystemSettingsService) {}
 
-  // ─────────────────────────────────────────────
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // POST /academics/batches/:batchId/sections
   // Create a new section for a batch
-  // ─────────────────────────────────────────────
   async createSection(dto: CreateSectionDto, batchId: string) {
     let name: string;
 
@@ -87,9 +90,8 @@ export class SectionService {
     );
   }
 
-  // ─────────────────────────────────────────────
+  // GET /academics/batches/:batchId/sections
   // List real sections of a batch
-  // ─────────────────────────────────────────────
   async listSections(batchId: string) {
     const sections = await this.prisma.section.findMany({
       where: {
@@ -105,9 +107,8 @@ export class SectionService {
     }));
   }
 
-  // ─────────────────────────────────────────────
+  // PATCH /academics/batches/:batchId/sections/:sectionId
   // Update a section for a batch
-  // ─────────────────────────────────────────────
   async updateSection(batchId: string, id: string, dto: UpdateSectionDto) {
     const section = await this.findSectionOrThrow(batchId, id);
 
@@ -149,9 +150,88 @@ export class SectionService {
     }
   }
 
-  // ─────────────────────────────────────────────
+  // DELETE /academics/batches/:batchId/sections/:sectionId
+  async deleteSection(batchId: string, sectionId: string) {
+    const section = await this.findSectionOrThrow(batchId, sectionId);
+
+    const totalSections = await this.prisma.section.count({
+      where: { batchId },
+    });
+
+    if (totalSections <= 1) {
+      throw new BadRequestException(
+        'Cannot delete the only section of the batch.',
+      );
+    }
+
+    const [
+      academicRecords,
+      allocations,
+      enrollments,
+      assessments,
+      marks,
+      results,
+      transfers,
+    ] = await Promise.all([
+      this.prisma.studentAcademicRecord.count({
+        where: { sectionId: section.id },
+      }),
+      this.prisma.courseAllocation.count({
+        where: { sectionId: section.id },
+      }),
+      this.prisma.courseEnrollment.count({
+        where: { allocation: { sectionId: section.id } },
+      }),
+      this.prisma.assessment.count({
+        where: { courseAllocation: { sectionId: section.id } },
+      }),
+      this.prisma.studentMark.count({
+        where: {
+          courseEnrollment: { allocation: { sectionId: section.id } },
+        },
+      }),
+      this.prisma.studentCourseResult.count({
+        where: {
+          courseEnrollment: { allocation: { sectionId: section.id } },
+        },
+      }),
+      this.prisma.studentSectionTransferHistory.count({
+        where: {
+          OR: [
+            { previousSectionId: section.id },
+            { newSectionId: section.id },
+          ],
+        },
+      }),
+    ]);
+
+    if (
+      academicRecords > 0 ||
+      allocations > 0 ||
+      enrollments > 0 ||
+      assessments > 0 ||
+      marks > 0 ||
+      results > 0 ||
+      transfers > 0
+    ) {
+      throw new ConflictException(
+        `Cannot delete section '${section.name}'. It is referenced by ` +
+          `${academicRecords} academic record(s), ${allocations} allocation(s), ` +
+          `${enrollments} enrollment(s), ${assessments} assessment(s), ` +
+          `${marks} mark(s), ${results} result(s) and ${transfers} transfer history row(s). ` +
+          'Deactivate it instead to preserve history.',
+      );
+    }
+
+    await this.prisma.section.delete({ where: { id: section.id } });
+
+    return {
+      message: `Section '${section.name}' deleted successfully.`,
+    };
+  }
+
+  // PATCH /academics/batches/:batchId/sections/:sectionId/deactivate
   // Deactivate / reactivate a section
-  // ─────────────────────────────────────────────
   async deactivateSection(batchId: string, id: string) {
     const section = await this.findSectionOrThrow(batchId, id);
 
@@ -174,6 +254,7 @@ export class SectionService {
     });
   }
 
+  // PATCH /academics/batches/:batchId/sections/:sectionId/reactivate
   async reactivateSection(batchId: string, id: string) {
     const section = await this.findSectionOrThrow(batchId, id);
     if (section.isActive) {
@@ -186,14 +267,13 @@ export class SectionService {
     });
   }
 
-  // ─────────────────────────────────────────────
+  // POST /academics/batches/:batchId/sections/move-students
   // Move students to a section
   //
   // A section change also has to move the student's course enrollments to
   // the equivalent allocations of the target section, otherwise the record
   // and the enrollment rosters disagree. The whole batch is rejected if any
   // student cannot be moved cleanly.
-  // ─────────────────────────────────────────────
   async moveStudents(
     batchId: string,
     dto: MoveStudentsSectionDto,
@@ -510,9 +590,8 @@ export class SectionService {
     );
   }
 
-  // ─────────────────────────────────────────────
+  // GET /academics/batches/:batchId/sections/:sectionId/transfers
   // Transfer history for a section
-  // ─────────────────────────────────────────────
   async listTransfers(batchId: string, sectionId: string) {
     await this.findSectionOrThrow(batchId, sectionId);
 
@@ -570,91 +649,11 @@ export class SectionService {
     }));
   }
 
-  // ─────────────────────────────────────────────
-  // DELETE a section → only when it has no dependencies
-  // ─────────────────────────────────────────────
-  async deleteSection(batchId: string, sectionId: string) {
-    const section = await this.findSectionOrThrow(batchId, sectionId);
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
 
-    const totalSections = await this.prisma.section.count({
-      where: { batchId },
-    });
-
-    if (totalSections <= 1) {
-      throw new BadRequestException(
-        'Cannot delete the only section of the batch.',
-      );
-    }
-
-    const [
-      academicRecords,
-      allocations,
-      enrollments,
-      assessments,
-      marks,
-      results,
-      transfers,
-    ] = await Promise.all([
-      this.prisma.studentAcademicRecord.count({
-        where: { sectionId: section.id },
-      }),
-      this.prisma.courseAllocation.count({
-        where: { sectionId: section.id },
-      }),
-      this.prisma.courseEnrollment.count({
-        where: { allocation: { sectionId: section.id } },
-      }),
-      this.prisma.assessment.count({
-        where: { courseAllocation: { sectionId: section.id } },
-      }),
-      this.prisma.studentMark.count({
-        where: {
-          courseEnrollment: { allocation: { sectionId: section.id } },
-        },
-      }),
-      this.prisma.studentCourseResult.count({
-        where: {
-          courseEnrollment: { allocation: { sectionId: section.id } },
-        },
-      }),
-      this.prisma.studentSectionTransferHistory.count({
-        where: {
-          OR: [
-            { previousSectionId: section.id },
-            { newSectionId: section.id },
-          ],
-        },
-      }),
-    ]);
-
-    if (
-      academicRecords > 0 ||
-      allocations > 0 ||
-      enrollments > 0 ||
-      assessments > 0 ||
-      marks > 0 ||
-      results > 0 ||
-      transfers > 0
-    ) {
-      throw new ConflictException(
-        `Cannot delete section '${section.name}'. It is referenced by ` +
-          `${academicRecords} academic record(s), ${allocations} allocation(s), ` +
-          `${enrollments} enrollment(s), ${assessments} assessment(s), ` +
-          `${marks} mark(s), ${results} result(s) and ${transfers} transfer history row(s). ` +
-          'Deactivate it instead to preserve history.',
-      );
-    }
-
-    await this.prisma.section.delete({ where: { id: section.id } });
-
-    return {
-      message: `Section '${section.name}' deleted successfully.`,
-    };
-  }
-
-  // ─────────────────────────────────────────────
   // Suggest / assign section for a student
-  // ─────────────────────────────────────────────
   async suggestSection(
     batchId: string,
     sectionId?: string | null,
@@ -738,9 +737,9 @@ export class SectionService {
     };
   }
 
-  // ─────────────────────────────────────────────
-  // Private helpers
-  // ─────────────────────────────────────────────
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
 
   private async resolveTransferSession(
     client: Db,

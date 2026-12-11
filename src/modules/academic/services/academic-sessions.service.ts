@@ -21,43 +21,23 @@ type TxClient = Prisma.TransactionClient;
 export class AcademicSessionsService {
   constructor(private prisma: PrismaService) {}
 
-  /**
-   * Create is only called from setup.
-   * Status is forced by the setup flow (first by date → upcoming, second → inactive).
-   * Any previously active session is marked completed when a new setup runs.
-   */
-  async create(
-    dto: CreateAcademicSessionDto,
-    tx?: TxClient,
-  ): Promise<AcademicSessionResponse> {
-    const client = tx ?? this.prisma;
+  // Private helpers
+  private static readonly STATUS_PRIORITY: Record<
+    AcademicSessionStatus,
+    number
+  > = {
+    ACTIVE: 0,
+    UPCOMING: 1,
+    INACTIVE: 2,
+    COMPLETED: 3,
+    CANCELLED: 4,
+  };
 
-    const year = await client.academicYear.findUnique({
-      where: { id: dto.academicYearId },
-    });
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
-    if (!year) {
-      throw new NotFoundException(
-        `Academic Year with id ${dto.academicYearId} not found`,
-      );
-    }
-
-    const session = await client.academicSession.create({
-      data: {
-        academicYearId: dto.academicYearId,
-        name: dto.name,
-        startDate: new Date(dto.startDate),
-        endDate: new Date(dto.endDate),
-        status: dto.status ?? AcademicSessionStatus.INACTIVE,
-      },
-    });
-
-    return {
-      ...session,
-      status: session.status,
-    };
-  }
-
+  // GET /academics/sessions
   async findAll(params?: {
     status?: AcademicSessionStatus;
     academicYearId?: string;
@@ -83,34 +63,7 @@ export class AcademicSessionsService {
     return this.sortSessions(sessions);
   }
 
-  /**
-   * Lightweight list – only id + name
-   */
-  async listForSelect(params?: {
-    academicYearId?: string;
-    status?: AcademicSessionStatus;
-  }) {
-    const { academicYearId, status } = params || {};
-
-    const sessions = await this.prisma.academicSession.findMany({
-      where: {
-        ...(academicYearId && { academicYearId }),
-        ...(status && { status }),
-      },
-      select: {
-        id: true,
-        name: true,
-        status: true,
-        startDate: true,
-      },
-    });
-
-    return this.sortSessions(sessions).map((s) => ({
-      id: s.id,
-      name: s.name,
-    }));
-  }
-
+  // GET /academics/sessions/:id
   async findOne(id: string) {
     const session = await this.prisma.academicSession.findUnique({
       where: { id },
@@ -126,26 +79,7 @@ export class AcademicSessionsService {
     return session;
   }
 
-  /**
-   * The one ACTIVE session — the context every operational workspace (fees,
-   * vouchers) runs against. Null when nothing is active, so the caller can
-   * show an explicit "activate a session first" state.
-   */
-  async findActive() {
-    return this.prisma.academicSession.findFirst({
-      where: { status: AcademicSessionStatus.ACTIVE },
-      orderBy: { startDate: 'desc' },
-      select: {
-        id: true,
-        name: true,
-        startDate: true,
-        endDate: true,
-        status: true,
-        academicYear: { select: { id: true, name: true } },
-      },
-    });
-  }
-
+  // PATCH /academics/sessions/:id
   /**
    * Edit rules:
    * - upcoming / inactive → full edit (name + dates)
@@ -197,29 +131,57 @@ export class AcademicSessionsService {
     });
   }
 
-  async remove(id: string) {
-    await this.findOne(id);
+  // GET /academics/sessions/list
+  /**
+   * Lightweight list – only id + name
+   */
+  async listForSelect(params?: {
+    academicYearId?: string;
+    status?: AcademicSessionStatus;
+  }) {
+    const { academicYearId, status } = params || {};
 
-    const [records, allocations] = await Promise.all([
-      this.prisma.studentAcademicRecord.count({
-        where: { academicSessionId: id },
-      }),
-      this.prisma.courseAllocation.count({
-        where: { academicSessionId: id },
-      }),
-    ]);
+    const sessions = await this.prisma.academicSession.findMany({
+      where: {
+        ...(academicYearId && { academicYearId }),
+        ...(status && { status }),
+      },
+      select: {
+        id: true,
+        name: true,
+        status: true,
+        startDate: true,
+      },
+    });
 
-    if (records > 0 || allocations > 0) {
-      throw new BadRequestException(
-        `Cannot delete this academic session: ${records} academic record(s) and ${allocations} course allocation(s) depend on it.`,
-      );
-    }
+    return this.sortSessions(sessions).map((s) => ({
+      id: s.id,
+      name: s.name,
+    }));
+  }
 
-    return this.prisma.academicSession.delete({
-      where: { id },
+  // GET /academics/sessions/active
+  /**
+   * The one ACTIVE session — the context every operational workspace (fees,
+   * vouchers) runs against. Null when nothing is active, so the caller can
+   * show an explicit "activate a session first" state.
+   */
+  async findActive() {
+    return this.prisma.academicSession.findFirst({
+      where: { status: AcademicSessionStatus.ACTIVE },
+      orderBy: { startDate: 'desc' },
+      select: {
+        id: true,
+        name: true,
+        startDate: true,
+        endDate: true,
+        status: true,
+        academicYear: { select: { id: true, name: true } },
+      },
     });
   }
 
+  // POST /academics/sessions/:id/activate
   /**
    * Only an UPCOMING session can be activated.
    * Side-effects:
@@ -308,6 +270,7 @@ export class AcademicSessionsService {
     });
   }
 
+  // POST /academics/sessions/:id/complete
   /**
    * Only an ACTIVE session can be completed.
    * Side-effects (one-click cascade):
@@ -361,6 +324,74 @@ export class AcademicSessionsService {
     });
   }
 
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
+  /**
+   * Create is only called from setup.
+   * Status is forced by the setup flow (first by date → upcoming, second → inactive).
+   * Any previously active session is marked completed when a new setup runs.
+   */
+  async create(
+    dto: CreateAcademicSessionDto,
+    tx?: TxClient,
+  ): Promise<AcademicSessionResponse> {
+    const client = tx ?? this.prisma;
+
+    const year = await client.academicYear.findUnique({
+      where: { id: dto.academicYearId },
+    });
+
+    if (!year) {
+      throw new NotFoundException(
+        `Academic Year with id ${dto.academicYearId} not found`,
+      );
+    }
+
+    const session = await client.academicSession.create({
+      data: {
+        academicYearId: dto.academicYearId,
+        name: dto.name,
+        startDate: new Date(dto.startDate),
+        endDate: new Date(dto.endDate),
+        status: dto.status ?? AcademicSessionStatus.INACTIVE,
+      },
+    });
+
+    return {
+      ...session,
+      status: session.status,
+    };
+  }
+
+  async remove(id: string) {
+    await this.findOne(id);
+
+    const [records, allocations] = await Promise.all([
+      this.prisma.studentAcademicRecord.count({
+        where: { academicSessionId: id },
+      }),
+      this.prisma.courseAllocation.count({
+        where: { academicSessionId: id },
+      }),
+    ]);
+
+    if (records > 0 || allocations > 0) {
+      throw new BadRequestException(
+        `Cannot delete this academic session: ${records} academic record(s) and ${allocations} course allocation(s) depend on it.`,
+      );
+    }
+
+    return this.prisma.academicSession.delete({
+      where: { id },
+    });
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
   /**
    * Mark a year completed only when none of its sessions is active, upcoming
    * or inactive (i.e. every session is completed or cancelled).
@@ -387,17 +418,6 @@ export class AcademicSessionsService {
     }
   }
 
-  // Private helpers
-  private static readonly STATUS_PRIORITY: Record<
-    AcademicSessionStatus,
-    number
-  > = {
-    ACTIVE: 0,
-    UPCOMING: 1,
-    INACTIVE: 2,
-    COMPLETED: 3,
-    CANCELLED: 4,
-  };
   private sortSessions<
     T extends { status: AcademicSessionStatus; startDate: Date },
   >(sessions: T[]): T[] {

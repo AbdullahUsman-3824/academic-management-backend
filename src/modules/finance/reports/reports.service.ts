@@ -34,129 +34,11 @@ type RecordRow = {
 export class ReportsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  private startOfDay(d: Date): Date {
-    const x = new Date(d);
-    x.setHours(0, 0, 0, 0);
-    return x;
-  }
-  private endOfDay(d: Date): Date {
-    const x = new Date(d);
-    x.setHours(23, 59, 59, 999);
-    return x;
-  }
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
-  private outstandingPaisa(r: {
-    netAmount: { toString(): string };
-    fineAmount: { toString(): string };
-    paidAmount: { toString(): string };
-  }): number {
-    return Math.max(
-      0,
-      amountToPaisa(r.netAmount) +
-        amountToPaisa(r.fineAmount) -
-        amountToPaisa(r.paidAmount),
-    );
-  }
-
-  private daysOverdue(
-    r: { graceDays: number },
-    voucher: { dueDate: Date } | undefined,
-    now: Date,
-  ): number {
-    if (!voucher) return Number.NEGATIVE_INFINITY;
-    const due = new Date(voucher.dueDate.getTime() + r.graceDays * DAY_MS);
-    return Math.floor((now.getTime() - due.getTime()) / DAY_MS);
-  }
-
-  /**
-   * Defaulters are decided by the LATEST challan of the record: while that
-   * challan is still valid the student is not a defaulter, even if an older
-   * one expired. Once the newest challan expires (and no newer one is issued)
-   * the student drops into default. Cancelled/superseded challans are ignored
-   * by virtue of the newest row being taken.
-   */
-  private async latestVoucherByRecord(recordIds: string[]) {
-    if (recordIds.length === 0) {
-      return new Map<
-        string,
-        {
-          voucherNo: string;
-          dueDate: Date;
-          id: string;
-          status: VoucherStatus;
-        }
-      >();
-    }
-    const vouchers = await this.prisma.feeVoucher.findMany({
-      where: { studentFeeRecordId: { in: recordIds } },
-      orderBy: { createdAt: 'desc' },
-      distinct: ['studentFeeRecordId'],
-      select: {
-        id: true,
-        studentFeeRecordId: true,
-        voucherNo: true,
-        dueDate: true,
-        status: true,
-      },
-    });
-    const map = new Map<
-      string,
-      {
-        voucherNo: string;
-        dueDate: Date;
-        id: string;
-        status: VoucherStatus;
-      }
-    >();
-    for (const v of vouchers) {
-      if (!map.has(v.studentFeeRecordId)) {
-        map.set(v.studentFeeRecordId, {
-          id: v.id,
-          voucherNo: v.voucherNo,
-          dueDate: v.dueDate,
-          status: v.status,
-        });
-      }
-    }
-    return map;
-  }
-
-  /** ISSUED past its deadline counts as expired even before the sweep persists it. */
-  private isExpiredVoucher(
-    v: { dueDate: Date; status: VoucherStatus },
-    todayStart: Date,
-  ): boolean {
-    return (
-      v.status === VoucherStatus.EXPIRED ||
-      (v.status === VoucherStatus.ISSUED &&
-        v.dueDate.getTime() < todayStart.getTime())
-    );
-  }
-
-  private async duesRecords(): Promise<RecordRow[]> {
-    return this.prisma.studentFeeRecord.findMany({
-      where: { status: { not: FeeRecordStatus.CANCELLED } },
-      select: {
-        id: true,
-        netAmount: true,
-        fineAmount: true,
-        paidAmount: true,
-        graceDays: true,
-        status: true,
-        student: {
-          select: {
-            id: true,
-            stdRegNumber: true,
-            firstName: true,
-            lastName: true,
-            batch: { select: { id: true, name: true } },
-          },
-        },
-      },
-    }) as unknown as Promise<RecordRow[]>;
-  }
-
-  /** GET /finance/reports/dashboard */
+  // GET /finance/reports/dashboard
   async dashboard() {
     const now = new Date();
     const todayStart = this.startOfDay(now);
@@ -317,7 +199,8 @@ export class ReportsService {
     };
   }
 
-  /** GET /finance/reports/collection-summary?from&to — VERIFIED payments by day. */
+  // GET /finance/reports/collection-summary
+  /** VERIFIED payments by day. */
   async collectionSummary(from?: string, to?: string) {
     const start = from ? this.startOfDay(new Date(from)) : new Date(0);
     const end = to ? this.endOfDay(new Date(to)) : this.endOfDay(new Date());
@@ -350,7 +233,8 @@ export class ReportsService {
     };
   }
 
-  /** GET /finance/reports/dues-aging — outstanding bucketed by days overdue. */
+  // GET /finance/reports/dues-aging
+  /** Outstanding bucketed by days overdue. */
   async duesAging() {
     const now = new Date();
     const records = await this.duesRecords();
@@ -386,8 +270,9 @@ export class ReportsService {
     };
   }
 
+  // GET /finance/reports/defaulters
   /**
-   * GET /finance/reports/defaulters — students who still owe money AND whose
+   * Students who still owe money AND whose
    * current challan has expired. `daysExpired` counts from the challan's due
    * date.
    */
@@ -426,7 +311,8 @@ export class ReportsService {
       .sort((a, b) => b.daysExpired - a.daysExpired);
   }
 
-  /** GET /finance/reports/by-batch — collected vs outstanding per batch. */
+  // GET /finance/reports/by-batch
+  /** Collected vs outstanding per batch. */
   async byBatch() {
     const records = await this.duesRecords();
     const map = new Map<
@@ -454,5 +340,132 @@ export class ReportsService {
         outstanding: paisaToAmount(v.outstandingPaisa),
       }))
       .sort((a, b) => Number(b.outstanding) - Number(a.outstanding) || a.batch.localeCompare(b.batch));
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
+  private startOfDay(d: Date): Date {
+    const x = new Date(d);
+    x.setHours(0, 0, 0, 0);
+    return x;
+  }
+
+  private endOfDay(d: Date): Date {
+    const x = new Date(d);
+    x.setHours(23, 59, 59, 999);
+    return x;
+  }
+
+  private outstandingPaisa(r: {
+    netAmount: { toString(): string };
+    fineAmount: { toString(): string };
+    paidAmount: { toString(): string };
+  }): number {
+    return Math.max(
+      0,
+      amountToPaisa(r.netAmount) +
+        amountToPaisa(r.fineAmount) -
+        amountToPaisa(r.paidAmount),
+    );
+  }
+
+  private daysOverdue(
+    r: { graceDays: number },
+    voucher: { dueDate: Date } | undefined,
+    now: Date,
+  ): number {
+    if (!voucher) return Number.NEGATIVE_INFINITY;
+    const due = new Date(voucher.dueDate.getTime() + r.graceDays * DAY_MS);
+    return Math.floor((now.getTime() - due.getTime()) / DAY_MS);
+  }
+
+  /**
+   * Defaulters are decided by the LATEST challan of the record: while that
+   * challan is still valid the student is not a defaulter, even if an older
+   * one expired. Once the newest challan expires (and no newer one is issued)
+   * the student drops into default. Cancelled/superseded challans are ignored
+   * by virtue of the newest row being taken.
+   */
+  private async latestVoucherByRecord(recordIds: string[]) {
+    if (recordIds.length === 0) {
+      return new Map<
+        string,
+        {
+          voucherNo: string;
+          dueDate: Date;
+          id: string;
+          status: VoucherStatus;
+        }
+      >();
+    }
+    const vouchers = await this.prisma.feeVoucher.findMany({
+      where: { studentFeeRecordId: { in: recordIds } },
+      orderBy: { createdAt: 'desc' },
+      distinct: ['studentFeeRecordId'],
+      select: {
+        id: true,
+        studentFeeRecordId: true,
+        voucherNo: true,
+        dueDate: true,
+        status: true,
+      },
+    });
+    const map = new Map<
+      string,
+      {
+        voucherNo: string;
+        dueDate: Date;
+        id: string;
+        status: VoucherStatus;
+      }
+    >();
+    for (const v of vouchers) {
+      if (!map.has(v.studentFeeRecordId)) {
+        map.set(v.studentFeeRecordId, {
+          id: v.id,
+          voucherNo: v.voucherNo,
+          dueDate: v.dueDate,
+          status: v.status,
+        });
+      }
+    }
+    return map;
+  }
+
+  /** ISSUED past its deadline counts as expired even before the sweep persists it. */
+  private isExpiredVoucher(
+    v: { dueDate: Date; status: VoucherStatus },
+    todayStart: Date,
+  ): boolean {
+    return (
+      v.status === VoucherStatus.EXPIRED ||
+      (v.status === VoucherStatus.ISSUED &&
+        v.dueDate.getTime() < todayStart.getTime())
+    );
+  }
+
+  private async duesRecords(): Promise<RecordRow[]> {
+    return this.prisma.studentFeeRecord.findMany({
+      where: { status: { not: FeeRecordStatus.CANCELLED } },
+      select: {
+        id: true,
+        netAmount: true,
+        fineAmount: true,
+        paidAmount: true,
+        graceDays: true,
+        status: true,
+        student: {
+          select: {
+            id: true,
+            stdRegNumber: true,
+            firstName: true,
+            lastName: true,
+            batch: { select: { id: true, name: true } },
+          },
+        },
+      },
+    }) as unknown as Promise<RecordRow[]>;
   }
 }

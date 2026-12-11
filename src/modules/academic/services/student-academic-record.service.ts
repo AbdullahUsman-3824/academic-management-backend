@@ -33,9 +33,11 @@ export class StudentAcademicRecordService {
     private readonly enrollmentsService: EnrollmentsService,
   ) {}
 
-  // ─────────────────────────────────────────────
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
   // Create academic record for a student
-  // ─────────────────────────────────────────────
   async createRecord(
     dto: CreateStudentAcademicRecordDto,
     client: Db = this.prisma,

@@ -41,12 +41,14 @@ export class InitializationController {
     private readonly prisma: PrismaService,
   ) {}
 
+  // Get Initialization Status
   @Get('status')
   @RequirePermissions(PERMISSIONS.INITIALIZATION_READ)
   status() {
     return this.initialization.getStatus();
   }
 
+  // Get Initialization Schema
   @Get('schema')
   @RequirePermissions(PERMISSIONS.INITIALIZATION_READ)
   async schema() {
@@ -91,6 +93,7 @@ export class InitializationController {
     };
   }
 
+  // Start Initialization
   @Post('start')
   @RequirePermissions(PERMISSIONS.INITIALIZATION_MANAGE)
   async start(@CurrentUser() user: SafeUser) {
@@ -98,21 +101,25 @@ export class InitializationController {
     return this.initialization.getStatus();
   }
 
+  // Add Academic Year
   @Post('academic')
   addAcademicYear(@Body() dto: AcademicYearDto) {
     return this.initialization.addAcademicYear(dto);
   }
 
+  // Update Academic Year
   @Patch('academic/:id')
   updateAcademicYear(@Param('id') id: string, @Body() dto: AcademicYearDto) {
     return this.initialization.updateAcademicYear(id, dto);
   }
 
+  // Delete Academic Year
   @Delete('academic/:id')
   deleteAcademicYear(@Param('id') id: string) {
     return this.initialization.deleteAcademicYear(id);
   }
 
+  // Upload Dataset
   @Post('datasets/:entity/upload')
   @UseInterceptors(
     FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }),
@@ -136,26 +143,31 @@ export class InitializationController {
     );
   }
 
+  // Delete Dataset
   @Delete('datasets/:entity')
   deleteDataset(@Param('entity') entity: string) {
     return this.initialization.deleteDataset(this.entityOf(entity));
   }
 
+  // Preview Dataset
   @Get('preview/:entity')
   preview(@Param('entity') entity: string) {
     return this.initialization.preview(this.entityOf(entity));
   }
 
+  // Validate Initialization Data
   @Post('validate')
   validate() {
     return this.initialization.validate();
   }
 
+  // Commit Initialization
   @Post('commit')
   commit() {
     return this.initialization.commit();
   }
 
+  // Download Dataset Template
   @Get('templates/:entity')
   @RequirePermissions(PERMISSIONS.INITIALIZATION_READ)
   async template(@Param('entity') entity: string, @Res() res: Response) {

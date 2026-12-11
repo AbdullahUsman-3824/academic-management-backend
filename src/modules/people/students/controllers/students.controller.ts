@@ -54,6 +54,60 @@ export class StudentsController {
     };
   }
 
+  // Get All Students
+  @Get()
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
+  async findAll(@Query() query: QueryStudentsDto) {
+    const result = await this.studentsService.list(query);
+    return {
+      success: true,
+      data: result.data,
+      meta: result.meta,
+    };
+  }
+
+  // Get Student Options
+  @Get('options')
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
+  async getStudentOptions() {
+    const data = await this.studentsService.listOptions();
+    return { success: true, data };
+  }
+
+  // Get My Student Info
+  @Get('me')
+  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
+  async getMe(@CurrentUser() user: SafeUser) {
+    const data = await this.studentsService.getMe(user.id);
+    return { success: true, data };
+  }
+
+  // Get Student By ID
+  @Get(':id')
+  @RequirePermissions(PERMISSIONS.STUDENT_READ)
+  async findOne(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.studentsService.findOne(id);
+    return {
+      success: true,
+      data,
+    };
+  }
+
+  // Update Student
+  @Patch(':id')
+  @RequirePermissions(PERMISSIONS.STUDENT_UPDATE)
+  async update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateStudentDto,
+  ) {
+    const data = await this.studentsService.update(id, dto);
+    return {
+      success: true,
+      message: 'Student updated successfully',
+      data,
+    };
+  }
+
   // Bulk Enroll Students
   @Post('bulk')
   @RequirePermissions(PERMISSIONS.STUDENT_CREATE)
@@ -84,26 +138,6 @@ export class StudentsController {
     };
   }
 
-  // Get All Students
-  @Get()
-  @RequirePermissions(PERMISSIONS.STUDENT_READ)
-  async findAll(@Query() query: QueryStudentsDto) {
-    const result = await this.studentsService.list(query);
-    return {
-      success: true,
-      data: result.data,
-      meta: result.meta,
-    };
-  }
-
-  // Get Student Options
-  @Get('options')
-  @RequirePermissions(PERMISSIONS.STUDENT_READ)
-  async getStudentOptions() {
-    const data = await this.studentsService.listOptions();
-    return { success: true, data };
-  }
-
   // Download Bulk Enrollment Template
   @Get('bulk/template')
   @RequirePermissions(PERMISSIONS.STUDENT_READ)
@@ -119,14 +153,6 @@ export class StudentsController {
     });
 
     res.end(buffer);
-  }
-
-  // Get My Student Info
-  @Get('me')
-  @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
-  async getMe(@CurrentUser() user: SafeUser) {
-    const data = await this.studentsService.getMe(user.id);
-    return { success: true, data };
   }
 
   // Get My Dashboard
@@ -172,18 +198,7 @@ export class StudentsController {
     return { success: true, data };
   }
 
-  // Get Student By ID
-  @Get(':id')
-  @RequirePermissions(PERMISSIONS.STUDENT_READ)
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const data = await this.studentsService.findOne(id);
-    return {
-      success: true,
-      data,
-    };
-  }
-
-  // Get Student Academic History (all semesters)
+  // Get Student Academic History
   @Get(':id/academic-history')
   @RequirePermissions(
     PERMISSIONS.STUDENT_READ,
@@ -206,21 +221,6 @@ export class StudentsController {
       query,
     );
     return { success: true, ...result };
-  }
-
-  // Update Student
-  @Patch(':id')
-  @RequirePermissions(PERMISSIONS.STUDENT_UPDATE)
-  async update(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: UpdateStudentDto,
-  ) {
-    const data = await this.studentsService.update(id, dto);
-    return {
-      success: true,
-      message: 'Student updated successfully',
-      data,
-    };
   }
 
   // Update Student Status

@@ -13,6 +13,11 @@ import { PrismaService } from '../../../database/prisma.service';
 export class AdminDashboardService {
   constructor(private readonly prisma: PrismaService) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // GET /dashboard/admin
   async getOverview() {
     const activeRecordStatuses = [
       StudentAcademicRecordStatus.ENROLLED,

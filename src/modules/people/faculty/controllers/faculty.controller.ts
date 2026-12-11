@@ -34,6 +34,15 @@ export class FacultyController {
     return { success: true, data };
   }
 
+  // Get All Faculty
+  @Get()
+  @RequirePermissions(PERMISSIONS.FACULTY_READ)
+  async findAll(@Query() query: QueryFacultyDto) {
+    const result = await this.facultyService.findAll(query);
+    return { success: true, ...result };
+  }
+
+  // Preview Faculty Username
   @Get('username-preview')
   @RequirePermissions(PERMISSIONS.FACULTY_CREATE)
   async previewUsername(
@@ -45,20 +54,39 @@ export class FacultyController {
     return { success: true, data };
   }
 
-  // Get All Faculty
-  @Get()
-  @RequirePermissions(PERMISSIONS.FACULTY_READ)
-  async findAll(@Query() query: QueryFacultyDto) {
-    const result = await this.facultyService.findAll(query);
-    return { success: true, ...result };
-  }
-
   // Get My Faculty Profile
   @Get('me')
   @RequirePermissions(PERMISSIONS.FACULTY_SELF_READ)
   async getMyProfile(@CurrentUser() user: SafeUser) {
     const data = await this.facultyService.findByUserId(user.id);
     return { success: true, data };
+  }
+
+  // Get Faculty By ID
+  @Get(':id')
+  @RequirePermissions(PERMISSIONS.FACULTY_READ)
+  async findOne(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.facultyService.findOne(id);
+    return { success: true, data };
+  }
+
+  // Update Faculty
+  @Patch(':id')
+  @RequirePermissions(PERMISSIONS.FACULTY_UPDATE)
+  async update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() updateFacultyDto: UpdateFacultyDto,
+  ) {
+    const data = await this.facultyService.update(id, updateFacultyDto);
+    return { success: true, data };
+  }
+
+  // Delete Faculty
+  @Delete(':id')
+  @RequirePermissions(PERMISSIONS.FACULTY_DELETE)
+  async remove(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.facultyService.remove(id);
+    return { success: true, ...data };
   }
 
   // Get My Teaching Load
@@ -115,14 +143,6 @@ export class FacultyController {
     return { success: true, data };
   }
 
-  // Get Faculty By ID
-  @Get(':id')
-  @RequirePermissions(PERMISSIONS.FACULTY_READ)
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const data = await this.facultyService.findOne(id);
-    return { success: true, data };
-  }
-
   // Get Faculty Teaching Load
   @Get(':id/teaching-load')
   @RequirePermissions(PERMISSIONS.FACULTY_READ)
@@ -137,17 +157,6 @@ export class FacultyController {
     return { success: true, data };
   }
 
-  // Update Faculty
-  @Patch(':id')
-  @RequirePermissions(PERMISSIONS.FACULTY_UPDATE)
-  async update(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() updateFacultyDto: UpdateFacultyDto,
-  ) {
-    const data = await this.facultyService.update(id, updateFacultyDto);
-    return { success: true, data };
-  }
-
   // Update Faculty Status
   @Patch(':id/status')
   @RequirePermissions(PERMISSIONS.FACULTY_UPDATE)
@@ -157,13 +166,5 @@ export class FacultyController {
   ) {
     const data = await this.facultyService.updateStatus(id, updateStatusDto);
     return { success: true, data };
-  }
-
-  // Delete Faculty
-  @Delete(':id')
-  @RequirePermissions(PERMISSIONS.FACULTY_DELETE)
-  async remove(@Param('id', ParseUUIDPipe) id: string) {
-    const data = await this.facultyService.remove(id);
-    return { success: true, ...data };
   }
 }

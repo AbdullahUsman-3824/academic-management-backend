@@ -6,6 +6,11 @@ import { Semester } from '../../../generated/prisma/client';
 export class SemesterService {
   constructor(private readonly prisma: PrismaService) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // GET /academics/semesters
   /**
    * Find all semesters ordered by number
    */
@@ -16,6 +21,7 @@ export class SemesterService {
     });
   }
 
+  // GET /academics/batches/:batchId/semesters
   async findForBatch(batchId: string) {
     const batch = await this.prisma.batch.findUnique({
       where: { id: batchId },
@@ -38,6 +44,10 @@ export class SemesterService {
       },
     });
   }
+
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
 
   /**
    * Find a semester by ID

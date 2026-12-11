@@ -24,22 +24,12 @@ export class StudentFeesService {
     ),
   ) {}
 
-  /** Resolve the current user's student row id (throws 404 if none). */
-  private async studentId(userId: string): Promise<string> {
-    const student = await this.prisma.student.findUnique({
-      where: { userId },
-      select: { id: true },
-    });
-    if (!student) throw new NotFoundException('Student profile not found');
-    return student.id;
-  }
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
-  private async institutionSettings(): Promise<ChallanInstitutionSettings> {
-    return await loadInstitutionConfig(this.prisma) as ChallanInstitutionSettings;
-  }
-
+  // GET /finance/me/fee-status
   /**
-   * GET /finance/me/fee-status
    * The student's fee records (newest first) with installments + a summary of
    * totals. `outstandingPaisa` reflects net + fine − paid.
    */
@@ -110,8 +100,8 @@ export class StudentFeesService {
     };
   }
 
+  // GET /finance/me/active-voucher
   /**
-   * GET /finance/me/active-voucher
    * The student's latest challan. Expired challans are still returned (marked
    * EXPIRED) so the student sees one existed, but only ACTIVE ones can be
    * downloaded.
@@ -178,8 +168,8 @@ export class StudentFeesService {
     };
   }
 
+  // GET /finance/me/vouchers
   /**
-   * GET /finance/me/vouchers
    * Every challan this student ever received, including expired, paid,
    * reissued and cancelled ones, so the portal can show full history.
    */
@@ -230,8 +220,8 @@ export class StudentFeesService {
     });
   }
 
+  // GET /finance/me/vouchers/:id
   /**
-   * GET /finance/me/vouchers/:id
    * One of the student's own challans with its printable snapshot and its
    * reissue chain. Another student's id resolves to 404 (no existence leak).
    */
@@ -288,7 +278,8 @@ export class StudentFeesService {
     };
   }
 
-  /** GET /finance/me/fee-history — the student's payments (newest first). */
+  // GET /finance/me/fee-history
+  /** The student's payments (newest first). */
   async getFeeHistory(userId: string) {
     const studentId = await this.studentId(userId);
 
@@ -323,8 +314,8 @@ export class StudentFeesService {
     }));
   }
 
+  // GET /finance/me/vouchers/:id/print
   /**
-   * GET /finance/me/vouchers/:id/print
    * Only a live challan (ISSUED, within its due date, not blocked) can be
    * downloaded. Paid, expired, cancelled and reissued challans show their
    * status in the list but are withheld here.
@@ -383,5 +374,23 @@ export class StudentFeesService {
         await this.institutionSettings(),
       ),
     };
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
+  /** Resolve the current user's student row id (throws 404 if none). */
+  private async studentId(userId: string): Promise<string> {
+    const student = await this.prisma.student.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!student) throw new NotFoundException('Student profile not found');
+    return student.id;
+  }
+
+  private async institutionSettings(): Promise<ChallanInstitutionSettings> {
+    return await loadInstitutionConfig(this.prisma) as ChallanInstitutionSettings;
   }
 }

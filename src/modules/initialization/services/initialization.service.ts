@@ -76,6 +76,12 @@ export class InitializationService {
     private readonly importer: InitializationImportService,
   ) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // GET /initialization/status
+  // POST /initialization/start
   async getStatus(): Promise<InitializationStatusResponse> {
     const [run, existingData] = await Promise.all([
       this.prisma.initializationRun.findFirst({
@@ -125,6 +131,7 @@ export class InitializationService {
     };
   }
 
+  // POST /initialization/start
   async start(actorId?: string) {
     const latest = (await this.prisma.initializationRun.findFirst({
       orderBy: { startedAt: 'desc' },
@@ -154,6 +161,7 @@ export class InitializationService {
     return this.getStatus();
   }
 
+  // POST /initialization/academic
   async addAcademicYear(dto: AcademicYearDto) {
     const run = await this.currentEditableRun();
     const entries = this.academicOf(run);
@@ -163,6 +171,7 @@ export class InitializationService {
     return this.getStatus();
   }
 
+  // PATCH /initialization/academic/:id
   async updateAcademicYear(id: string, dto: AcademicYearDto) {
     const run = await this.currentEditableRun();
     const entries = this.academicOf(run);
@@ -178,6 +187,7 @@ export class InitializationService {
     return this.getStatus();
   }
 
+  // DELETE /initialization/academic/:id
   async deleteAcademicYear(id: string) {
     const run = await this.currentEditableRun();
     const entries = this.academicOf(run);
@@ -191,6 +201,7 @@ export class InitializationService {
     return this.getStatus();
   }
 
+  // POST /initialization/datasets/:entity/upload
   async uploadDataset(
     entity: EntityKey,
     file: {
@@ -231,6 +242,7 @@ export class InitializationService {
     return this.preview(entity);
   }
 
+  // DELETE /initialization/datasets/:entity
   async deleteDataset(entity: EntityKey) {
     const run = await this.currentEditableRun();
     const datasets = this.datasetsOf(run);
@@ -247,6 +259,7 @@ export class InitializationService {
     return this.getStatus();
   }
 
+  // GET /initialization/preview/:entity
   async preview(entity: EntityKey): Promise<EntityPreviewResponse> {
     const run = await this.currentRun();
     const definition = ENTITY_DEFINITIONS[entity];
@@ -282,6 +295,7 @@ export class InitializationService {
     };
   }
 
+  // POST /initialization/validate
   async validate() {
     const run = await this.currentRun();
     if (run.status === 'COMPLETED') {
@@ -306,6 +320,7 @@ export class InitializationService {
     return summary;
   }
 
+  // POST /initialization/commit
   async commit() {
     const run = await this.currentRun();
     if (run.status === 'COMPLETED') {
@@ -352,6 +367,33 @@ export class InitializationService {
 
     return { id: run.id, status: 'RUNNING' };
   }
+
+  // GET /initialization/templates/:entity
+  async template(entity: EntityKey): Promise<Buffer> {
+    if (entity !== 'students') return buildEntityTemplate(entity);
+    const run = await this.currentRun();
+    const batches = this.academicOf(run).map((entry) => ({
+      name: entry.name,
+      currentSemester: entry.batch.currentSemester,
+    }));
+    if (batches.length === 0) {
+      throw new BadRequestException(
+        'Add academic years in the Academic Structure step first: the student template has one sheet per batch.',
+      );
+    }
+    const semesters = await this.prisma.semester.findMany({
+      select: { number: true },
+      orderBy: { number: 'asc' },
+    });
+    return buildStudentTemplate(
+      batches,
+      semesters.map((semester) => semester.number),
+    );
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
 
   private async currentRun(): Promise<RunRow> {
     const run = await this.prisma.initializationRun.findFirst({
@@ -466,28 +508,6 @@ export class InitializationService {
       ...this.academicOf(run).map((entry) => entry.name),
       ...existing.map((batch) => batch.name),
     ];
-  }
-
-  async template(entity: EntityKey): Promise<Buffer> {
-    if (entity !== 'students') return buildEntityTemplate(entity);
-    const run = await this.currentRun();
-    const batches = this.academicOf(run).map((entry) => ({
-      name: entry.name,
-      currentSemester: entry.batch.currentSemester,
-    }));
-    if (batches.length === 0) {
-      throw new BadRequestException(
-        'Add academic years in the Academic Structure step first: the student template has one sheet per batch.',
-      );
-    }
-    const semesters = await this.prisma.semester.findMany({
-      select: { number: true },
-      orderBy: { number: 'asc' },
-    });
-    return buildStudentTemplate(
-      batches,
-      semesters.map((semester) => semester.number),
-    );
   }
 
   private academicOf(run: RunRow | null): AcademicYearEntry[] {

@@ -116,6 +116,10 @@ export class InitializationValidationService {
     private readonly settings: SystemSettingsService,
   ) {}
 
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
   async validate(
     datasets: DatasetMap,
     academicEntries: AcademicYearEntry[],
@@ -284,6 +288,10 @@ export class InitializationValidationService {
       notices,
     };
   }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
 
   private prepare(datasets: DatasetMap) {
     const prepared = {} as Record<EntityKey, PreparedRow[]>;

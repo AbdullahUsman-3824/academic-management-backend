@@ -20,7 +20,7 @@ import { UpsertFeeStructureDto } from './dto/create-fee-plan.dto';
 export class FeePlansController {
   constructor(private readonly service: FeePlansService) {}
 
-  // Every batch's degree-wide fee structure (admin, finance)
+  // Get All Fee Plans
   @RequirePermissions(PERMISSIONS.BATCH_FEE_PLAN_READ)
   @Get()
   async findAll() {
@@ -28,7 +28,7 @@ export class FeePlansController {
     return { success: true, data };
   }
 
-  // One batch's structure — null when nothing is configured yet
+  // Get Fee Plan By Batch
   @RequirePermissions(PERMISSIONS.BATCH_FEE_PLAN_READ)
   @Get('batch/:batchId')
   async findByBatch(@Param('batchId', ParseUUIDPipe) batchId: string) {
@@ -36,7 +36,7 @@ export class FeePlansController {
     return { success: true, data };
   }
 
-  // Create or replace a batch's structure (admin, finance)
+  // Save Batch Fee Plan
   @RequirePermissions(PERMISSIONS.BATCH_FEE_PLAN_UPDATE)
   @Put('batch/:batchId')
   async upsert(

@@ -15,6 +15,11 @@ import { Prisma } from '../../../../generated/prisma/client';
 export class CoursesService {
   constructor(private readonly prisma: PrismaService) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // POST /courses
   async create(dto: CreateCourseDto) {
     const code = dto.code.trim().toUpperCase();
 
@@ -36,6 +41,7 @@ export class CoursesService {
     });
   }
 
+  // GET /courses
   async findAll(query: QueryCoursesDto) {
     const page = Math.max(1, query.page ?? 1);
     const limit = Math.min(100, Math.max(1, query.limit ?? 20)); // safety bounds
@@ -97,6 +103,7 @@ export class CoursesService {
     };
   }
 
+  // GET /courses/:id
   async findOne(id: string) {
     const course = await this.prisma.course.findUnique({ where: { id } });
     if (!course) {
@@ -115,6 +122,7 @@ export class CoursesService {
     };
   }
 
+  // PATCH /courses/:id
   async update(id: string, dto: UpdateCourseDto) {
     await this.findOne(id);
 
@@ -141,22 +149,7 @@ export class CoursesService {
     });
   }
 
-  async updateStatus(id: string, dto: UpdateCourseStatusDto) {
-    await this.findOne(id);
-
-    return this.prisma.course.update({
-      where: { id },
-      data: { status: dto.status },
-      select: {
-        id: true,
-        code: true,
-        name: true,
-        status: true,
-        updatedAt: true,
-      },
-    });
-  }
-
+  // DELETE /courses/:id
   async remove(id: string) {
     await this.findOne(id);
 
@@ -177,5 +170,22 @@ export class CoursesService {
 
     await this.prisma.course.delete({ where: { id } });
     return { id };
+  }
+
+  // PATCH /courses/:id/status
+  async updateStatus(id: string, dto: UpdateCourseStatusDto) {
+    await this.findOne(id);
+
+    return this.prisma.course.update({
+      where: { id },
+      data: { status: dto.status },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        updatedAt: true,
+      },
+    });
   }
 }

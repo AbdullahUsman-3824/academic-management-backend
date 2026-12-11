@@ -34,7 +34,43 @@ import {
 export class VouchersController {
   constructor(private readonly service: VouchersService) {}
 
-  // Issue a challan (finance)
+  // Get All Vouchers
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
+  @Get()
+  async findAll(@Query() query: QueryVouchersDto) {
+    const result = await this.service.findAll(query);
+    return { success: true, data: result.data, meta: result.meta };
+  }
+
+  // Get Class Voucher Summary
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
+  @Get('classes')
+  async classes() {
+    const result = await this.service.listClasses();
+    return { success: true, data: result.data };
+  }
+
+  // Print Student Vouchers
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_PRINT)
+  @Get('print-student')
+  async printStudent(
+    @Query('studentId', ParseUUIDPipe) studentId: string,
+    @CurrentUser() user: SafeUser,
+    @Res() res: Response,
+  ) {
+    const html = await this.service.printStudentHtml(studentId, user.id);
+    res.type('html').send(html);
+  }
+
+  // Get Voucher By ID
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
+  @Get(':id')
+  async findOne(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.service.findOne(id);
+    return { success: true, data };
+  }
+
+  // Issue Voucher
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_ISSUE)
   @Post('issue')
   @HttpCode(HttpStatus.CREATED)
@@ -43,26 +79,7 @@ export class VouchersController {
     return { success: true, message: 'Challan issued', data };
   }
 
-  // List challans (finance, admin)
-  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
-  @Get()
-  async findAll(@Query() query: QueryVouchersDto) {
-    const result = await this.service.findAll(query);
-    return { success: true, data: result.data, meta: result.meta };
-  }
-
-  // ── Class-level challan control ───────────────────────────────────────────
-  // Declared before the ':id' routes so the literal paths are not swallowed.
-
-  // Batch + section rollup (finance, admin)
-  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
-  @Get('classes')
-  async classes() {
-    const result = await this.service.listClasses();
-    return { success: true, data: result.data };
-  }
-
-  // Issue challans for a whole class (finance)
+  // Issue Class Vouchers
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_ISSUE)
   @Post('classes/issue')
   @HttpCode(HttpStatus.OK)
@@ -78,7 +95,7 @@ export class VouchersController {
     };
   }
 
-  // Stop / reopen the class's challans (finance)
+  // Block Or Unblock Class Vouchers
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_UPDATE)
   @Post('classes/block')
   @HttpCode(HttpStatus.OK)
@@ -96,7 +113,7 @@ export class VouchersController {
     };
   }
 
-  // Print every live challan of a class as one document
+  // Print Class Vouchers
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_PRINT)
   @Get('classes/print')
   async printClass(
@@ -112,27 +129,7 @@ export class VouchersController {
     res.type('html').send(html);
   }
 
-  // Print one student's live challans as one document
-  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_PRINT)
-  @Get('print-student')
-  async printStudent(
-    @Query('studentId', ParseUUIDPipe) studentId: string,
-    @CurrentUser() user: SafeUser,
-    @Res() res: Response,
-  ) {
-    const html = await this.service.printStudentHtml(studentId, user.id);
-    res.type('html').send(html);
-  }
-
-  // Get one challan (finance, admin)
-  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
-  @Get(':id')
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const data = await this.service.findOne(id);
-    return { success: true, data };
-  }
-
-  // Reissue cost preview — outstanding, accrued fine and new total (finance)
+  // Preview Voucher Reissue
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
   @Get(':id/reissue-preview')
   async reissuePreview(@Param('id', ParseUUIDPipe) id: string) {
@@ -140,7 +137,7 @@ export class VouchersController {
     return { success: true, data };
   }
 
-  // Reissue a challan (finance)
+  // Reissue Voucher
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_REISSUE)
   @Post(':id/reissue')
   async reissue(
@@ -152,7 +149,7 @@ export class VouchersController {
     return { success: true, message: 'Challan reissued', data };
   }
 
-  // Apply a late fine to a challan (finance)
+  // Apply Late Fine
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_APPLY_FINE)
   @Post(':id/apply-fine')
   async applyFine(
@@ -164,7 +161,7 @@ export class VouchersController {
     return { success: true, message: 'Fine applied', data };
   }
 
-  // Cancel a challan (finance)
+  // Cancel Voucher
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_UPDATE)
   @Patch(':id/cancel')
   async cancel(
@@ -175,7 +172,7 @@ export class VouchersController {
     return { success: true, message: 'Challan cancelled', data };
   }
 
-  // Print the challan (finance) — returns printable HTML
+  // Print Voucher
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_PRINT)
   @Get(':id/print')
   async print(

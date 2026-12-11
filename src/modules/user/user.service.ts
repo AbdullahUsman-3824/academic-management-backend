@@ -19,6 +19,11 @@ import { SETTING_KEYS } from '../system-settings/settings.registry';
 export class UserService {
   constructor(private readonly prisma: PrismaService, private readonly settings: SystemSettingsService) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // POST /users
   /**
    * Create a new user.
    * Throws ConflictException if the username is already taken.
@@ -53,6 +58,7 @@ export class UserService {
     });
   }
 
+  // GET /users
   async findAll(): Promise<(Omit<User, 'passwordHash'> & { role: Role | null })[]> {
     return this.prisma.user.findMany({
       orderBy: { createdAt: 'desc' },
@@ -61,6 +67,7 @@ export class UserService {
     });
   }
 
+  // GET /users/:id
   async findById(id: string): Promise<SafeUser> {
     const user = await this.prisma.user.findUnique({
       where: { id },
@@ -74,52 +81,7 @@ export class UserService {
     return user;
   }
 
-  async findForAuthentication(id: string): Promise<SafeUser> {
-    const user = await this.prisma.user.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        username: true,
-        roleId: true,
-        status: true,
-        lastLoginAt: true,
-        mustChangePassword: true,
-        createdAt: true,
-        updatedAt: true,
-        student: { select: { status: true } },
-        faculty: { select: { status: true } },
-      },
-    });
-    if (!user) throw new NotFoundException(`User with id ${id} not found`);
-    if (
-      user.status !== USER_STATUS.ACTIVE ||
-      user.student?.status === 'inactive' ||
-      user.faculty?.status === 'inactive'
-    ) {
-      throw new NotFoundException(`User with id ${id} is inactive`);
-    }
-    const { student: _student, faculty: _faculty, ...safeUser } = user;
-    return safeUser;
-  }
-
-  async findByUsername(username: string): Promise<User | null> {
-    return this.prisma.user.findUnique({ where: { username } });
-  }
-
-  async findByEmail(email: string): Promise<SafeUser | null> {
-    const userWithStudent = await this.prisma.user.findFirst({
-      where: { student: { email } },
-      omit: { passwordHash: true },
-    });
-
-    if (userWithStudent) return userWithStudent;
-
-    return this.prisma.user.findFirst({
-      where: { faculty: { email } },
-      omit: { passwordHash: true },
-    });
-  }
-
+  // PATCH /users/:id
   async update(id: string, data: UpdateUserDto): Promise<SafeUser> {
     const existing = await this.prisma.user.findUnique({
       where: { id },
@@ -155,36 +117,7 @@ export class UserService {
     });
   }
 
-  async deactivate(id: string): Promise<SafeUser> {
-    const existing = await this.prisma.user.findUnique({
-      where: { id },
-      include: { role: { select: { name: true } } },
-    });
-    if (!existing) throw new NotFoundException(`User with id ${id} not found`);
-    if (
-      existing.role.name === ROLES.ADMIN &&
-      existing.status === USER_STATUS.ACTIVE
-    ) {
-      await this.ensureAnotherActiveAdminExists(id);
-    }
-
-    return this.prisma.user.update({
-      where: { id },
-      data: { status: USER_STATUS.INACTIVE },
-      omit: { passwordHash: true },
-    });
-  }
-
-  async activate(id: string): Promise<SafeUser> {
-    await this.findById(id);
-
-    return this.prisma.user.update({
-      where: { id },
-      data: { status: USER_STATUS.ACTIVE },
-      omit: { passwordHash: true },
-    });
-  }
-
+  // DELETE /users/:id
   /**
    * Permanently delete a user account.
    *
@@ -297,9 +230,96 @@ export class UserService {
     );
   }
 
+  // GET /users/by-email
+  async findByEmail(email: string): Promise<SafeUser | null> {
+    const userWithStudent = await this.prisma.user.findFirst({
+      where: { student: { email } },
+      omit: { passwordHash: true },
+    });
+
+    if (userWithStudent) return userWithStudent;
+
+    return this.prisma.user.findFirst({
+      where: { faculty: { email } },
+      omit: { passwordHash: true },
+    });
+  }
+
+  // PATCH /users/:id/deactivate
+  async deactivate(id: string): Promise<SafeUser> {
+    const existing = await this.prisma.user.findUnique({
+      where: { id },
+      include: { role: { select: { name: true } } },
+    });
+    if (!existing) throw new NotFoundException(`User with id ${id} not found`);
+    if (
+      existing.role.name === ROLES.ADMIN &&
+      existing.status === USER_STATUS.ACTIVE
+    ) {
+      await this.ensureAnotherActiveAdminExists(id);
+    }
+
+    return this.prisma.user.update({
+      where: { id },
+      data: { status: USER_STATUS.INACTIVE },
+      omit: { passwordHash: true },
+    });
+  }
+
+  // PATCH /users/:id/activate
+  async activate(id: string): Promise<SafeUser> {
+    await this.findById(id);
+
+    return this.prisma.user.update({
+      where: { id },
+      data: { status: USER_STATUS.ACTIVE },
+      omit: { passwordHash: true },
+    });
+  }
+
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
+  async findForAuthentication(id: string): Promise<SafeUser> {
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        username: true,
+        roleId: true,
+        status: true,
+        lastLoginAt: true,
+        mustChangePassword: true,
+        createdAt: true,
+        updatedAt: true,
+        student: { select: { status: true } },
+        faculty: { select: { status: true } },
+      },
+    });
+    if (!user) throw new NotFoundException(`User with id ${id} not found`);
+    if (
+      user.status !== USER_STATUS.ACTIVE ||
+      user.student?.status === 'inactive' ||
+      user.faculty?.status === 'inactive'
+    ) {
+      throw new NotFoundException(`User with id ${id} is inactive`);
+    }
+    const { student: _student, faculty: _faculty, ...safeUser } = user;
+    return safeUser;
+  }
+
+  async findByUsername(username: string): Promise<User | null> {
+    return this.prisma.user.findUnique({ where: { username } });
+  }
+
   async verifyPassword(user: User, plainPassword: string): Promise<boolean> {
     return argon2.verify(user.passwordHash, plainPassword);
   }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
 
   private async ensureAnotherActiveAdminExists(excludedUserId: string) {
     const activeAdmins = await this.prisma.user.count({

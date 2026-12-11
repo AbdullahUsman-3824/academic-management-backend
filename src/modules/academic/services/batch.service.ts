@@ -32,13 +32,113 @@ type BatchWithRelations = Prisma.BatchGetPayload<{
 export class BatchService {
   constructor(private readonly prisma: PrismaService, private readonly systemSettings: SystemSettingsService) {}
 
-  private validateStatus(status?: BatchStatus) {
-    if (status && !Object.values(BatchStatus).includes(status)) {
-      throw new BadRequestException(
-        `Invalid status "${status}". Allowed values: ${Object.values(BatchStatus).join(', ')}`,
-      );
-    }
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // GET /academics/batches
+  async findAll(status?: BatchStatus): Promise<MappedBatchResponse[]> {
+    this.validateStatus(status);
+
+    const batches = await this.prisma.batch.findMany({
+      where: {
+        ...(status && { status }),
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+      include: BATCH_WITH_RELATIONS,
+    });
+
+    return batches.map((batch) => this.toBatchResponse(batch));
   }
+
+  // GET /academics/batches/:id
+  async findOne(id: string): Promise<MappedBatchResponse> {
+    const batch = await this.prisma.batch.findUnique({
+      where: { id },
+      include: BATCH_WITH_RELATIONS,
+    });
+
+    if (!batch) {
+      throw new NotFoundException(`Batch with ID "${id}" not found`);
+    }
+
+    return this.toBatchResponse(batch);
+  }
+
+  // PATCH /academics/batches/:id
+  async update(id: string, dto: UpdateBatchDto): Promise<MappedBatchResponse> {
+    await this.findOne(id);
+
+    // Name uniqueness check
+    if (dto.name) {
+      const existing = await this.prisma.batch.findUnique({
+        where: { name: dto.name },
+      });
+      if (existing && existing.id !== id) {
+        throw new ConflictException(`Batch "${dto.name}" already exists`);
+      }
+    }
+
+    // Validate entryYearId if provided
+    if (dto.entryYearId) {
+      const entryYear = await this.prisma.academicYear.findUnique({
+        where: { id: dto.entryYearId },
+      });
+      if (!entryYear) {
+        throw new NotFoundException(
+          `AcademicYear with ID "${dto.entryYearId}" not found`,
+        );
+      }
+    }
+
+    const data: Prisma.BatchUpdateInput = {
+      ...(dto.name !== undefined && { name: dto.name }),
+      ...(dto.entryYearId !== undefined && {
+        entryYear: { connect: { id: dto.entryYearId } },
+      }),
+      ...(dto.programDuration !== undefined && {
+        programDuration: dto.programDuration,
+      }),
+      ...(dto.sectionCapacity !== undefined && {
+        sectionCapacity: dto.sectionCapacity,
+      }),
+      ...(dto.status !== undefined && { status: dto.status }),
+    };
+
+    const updated = await this.prisma.batch.update({
+      where: { id },
+      data,
+      include: BATCH_WITH_RELATIONS,
+    });
+
+    return this.toBatchResponse(updated);
+  }
+
+  // GET /academics/batches/list
+  async listForSelect(
+    status?: BatchStatus,
+  ): Promise<{ id: string; name: string }[]> {
+    this.validateStatus(status);
+
+    return this.prisma.batch.findMany({
+      where: {
+        ...(status && { status }),
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+      select: {
+        id: true,
+        name: true,
+      },
+    });
+  }
+
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
 
   async create(createBatchDto: CreateBatchDto, tx?: TxClient) {
     const { name, entryYearId, programDuration, sectionCapacity } =
@@ -89,52 +189,16 @@ export class BatchService {
     }
   }
 
-  async findAll(status?: BatchStatus): Promise<MappedBatchResponse[]> {
-    this.validateStatus(status);
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
 
-    const batches = await this.prisma.batch.findMany({
-      where: {
-        ...(status && { status }),
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
-      include: BATCH_WITH_RELATIONS,
-    });
-
-    return batches.map((batch) => this.toBatchResponse(batch));
-  }
-
-  async listForSelect(
-    status?: BatchStatus,
-  ): Promise<{ id: string; name: string }[]> {
-    this.validateStatus(status);
-
-    return this.prisma.batch.findMany({
-      where: {
-        ...(status && { status }),
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
-      select: {
-        id: true,
-        name: true,
-      },
-    });
-  }
-
-  async findOne(id: string): Promise<MappedBatchResponse> {
-    const batch = await this.prisma.batch.findUnique({
-      where: { id },
-      include: BATCH_WITH_RELATIONS,
-    });
-
-    if (!batch) {
-      throw new NotFoundException(`Batch with ID "${id}" not found`);
+  private validateStatus(status?: BatchStatus) {
+    if (status && !Object.values(BatchStatus).includes(status)) {
+      throw new BadRequestException(
+        `Invalid status "${status}". Allowed values: ${Object.values(BatchStatus).join(', ')}`,
+      );
     }
-
-    return this.toBatchResponse(batch);
   }
 
   /**
@@ -157,53 +221,5 @@ export class BatchService {
       status: batch.status,
       counts: batch._count,
     };
-  }
-
-  async update(id: string, dto: UpdateBatchDto): Promise<MappedBatchResponse> {
-    await this.findOne(id);
-
-    // Name uniqueness check
-    if (dto.name) {
-      const existing = await this.prisma.batch.findUnique({
-        where: { name: dto.name },
-      });
-      if (existing && existing.id !== id) {
-        throw new ConflictException(`Batch "${dto.name}" already exists`);
-      }
-    }
-
-    // Validate entryYearId if provided
-    if (dto.entryYearId) {
-      const entryYear = await this.prisma.academicYear.findUnique({
-        where: { id: dto.entryYearId },
-      });
-      if (!entryYear) {
-        throw new NotFoundException(
-          `AcademicYear with ID "${dto.entryYearId}" not found`,
-        );
-      }
-    }
-
-    const data: Prisma.BatchUpdateInput = {
-      ...(dto.name !== undefined && { name: dto.name }),
-      ...(dto.entryYearId !== undefined && {
-        entryYear: { connect: { id: dto.entryYearId } },
-      }),
-      ...(dto.programDuration !== undefined && {
-        programDuration: dto.programDuration,
-      }),
-      ...(dto.sectionCapacity !== undefined && {
-        sectionCapacity: dto.sectionCapacity,
-      }),
-      ...(dto.status !== undefined && { status: dto.status }),
-    };
-
-    const updated = await this.prisma.batch.update({
-      where: { id },
-      data,
-      include: BATCH_WITH_RELATIONS,
-    });
-
-    return this.toBatchResponse(updated);
   }
 }

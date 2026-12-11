@@ -28,27 +28,7 @@ import { SplitInstallmentsDto } from './dto/split-installments.dto';
 export class FeeRecordsController {
   constructor(private readonly service: FeeRecordsService) {}
 
-  // What assigning a session would do, before anything is written
-  @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
-  @Get('assignment-preview')
-  async assignmentPreview(@Query() query: AssignmentPreviewDto) {
-    const data = await this.service.previewSession(query.academicSessionId);
-    return { success: true, data };
-  }
-
-  // Assign the session's fee to EVERY student of EVERY batch at once
-  @RequirePermissions(PERMISSIONS.FEE_RECORD_CREATE)
-  @Post('assign-session')
-  @HttpCode(HttpStatus.CREATED)
-  async assignSession(
-    @Body() dto: AssignSessionDto,
-    @CurrentUser() user: SafeUser,
-  ) {
-    const data = await this.service.assignSession(dto, user.id);
-    return { success: true, message: 'Fee assignment completed', data };
-  }
-
-  // List fee records (finance, admin)
+  // Get All Fee Records
   @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
   @Get()
   async findAll(@Query() query: QueryFeeRecordsDto) {
@@ -61,15 +41,15 @@ export class FeeRecordsController {
     };
   }
 
-  // One student's full fee picture + projection of unassigned semesters
+  // Preview Session Fee Assignment
   @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
-  @Get('students/:studentId/overview')
-  async studentOverview(@Param('studentId', ParseUUIDPipe) studentId: string) {
-    const data = await this.service.studentOverview(studentId);
+  @Get('assignment-preview')
+  async assignmentPreview(@Query() query: AssignmentPreviewDto) {
+    const data = await this.service.previewSession(query.academicSessionId);
     return { success: true, data };
   }
 
-  // Get one fee record (finance, admin)
+  // Get Fee Record By ID
   @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
@@ -77,7 +57,27 @@ export class FeeRecordsController {
     return { success: true, data };
   }
 
-  // Get installments for a fee record (finance, admin)
+  // Assign Session Fee
+  @RequirePermissions(PERMISSIONS.FEE_RECORD_CREATE)
+  @Post('assign-session')
+  @HttpCode(HttpStatus.CREATED)
+  async assignSession(
+    @Body() dto: AssignSessionDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.assignSession(dto, user.id);
+    return { success: true, message: 'Fee assignment completed', data };
+  }
+
+  // Get Student Fee Overview
+  @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
+  @Get('students/:studentId/overview')
+  async studentOverview(@Param('studentId', ParseUUIDPipe) studentId: string) {
+    const data = await this.service.studentOverview(studentId);
+    return { success: true, data };
+  }
+
+  // Get Fee Record Installments
   @RequirePermissions(PERMISSIONS.FEE_RECORD_READ)
   @Get(':id/installments')
   async installments(@Param('id', ParseUUIDPipe) id: string) {
@@ -85,7 +85,7 @@ export class FeeRecordsController {
     return { success: true, data };
   }
 
-  // Split the outstanding fee into 2 or 3 installments (finance, admin)
+  // Split Fee Into Installments
   @RequirePermissions(PERMISSIONS.FEE_INSTALLMENT_UPDATE)
   @Post(':id/installments')
   @HttpCode(HttpStatus.OK)

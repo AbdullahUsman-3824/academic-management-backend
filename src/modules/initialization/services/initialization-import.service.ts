@@ -61,6 +61,10 @@ export class InitializationImportService {
     private readonly settings: SystemSettingsService,
   ) {}
 
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
   async run(
     runId: string,
     datasets: DatasetMap,
@@ -160,6 +164,10 @@ export class InitializationImportService {
       throw error;
     }
   }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
 
   private emptyReport(): Record<EntityKey, EntityImportResult> {
     const report = {} as Record<EntityKey, EntityImportResult>;

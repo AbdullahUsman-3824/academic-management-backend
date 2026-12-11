@@ -26,57 +26,42 @@ import type { SafeUser } from '../../common/types/user';
 export class UserController {
   constructor(private readonly userService: UserService) {}
 
-  // Create User (admin only)
+  // Create User
   @Post()
   @RequirePermissions(PERMISSIONS.USER_CREATE)
   create(@Body() dto: CreateUserDto) {
     return this.userService.create(dto);
   }
 
-  // Get All Users (admin only)
+  // Get All Users
   @Get()
   @RequirePermissions(PERMISSIONS.USER_READ)
   findAll() {
     return this.userService.findAll();
   }
 
-  // Get User By Email (admin only)
+  // Get User By Email
   @Get('by-email')
   @RequirePermissions(PERMISSIONS.USER_READ)
   findByEmail(@Query('email') email: string) {
     return this.userService.findByEmail(email);
   }
 
-  // Get User By ID (admin only — self profile is served by GET /auth/me)
+  // Get User By ID
   @Get(':id')
   @RequirePermissions(PERMISSIONS.USER_READ)
   findById(@Param('id', ParseUUIDPipe) id: string) {
     return this.userService.findById(id);
   }
 
-  // Update User (admin only)
+  // Update User
   @Patch(':id')
   @RequirePermissions(PERMISSIONS.USER_UPDATE)
   update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateUserDto) {
     return this.userService.update(id, dto);
   }
 
-  // Deactivate User (admin only)
-  @Patch(':id/deactivate')
-  @RequirePermissions(PERMISSIONS.USER_UPDATE)
-  deactivate(@Param('id', ParseUUIDPipe) id: string) {
-    return this.userService.deactivate(id);
-  }
-
-  // Activate User (admin only)
-  @Patch(':id/activate')
-  @RequirePermissions(PERMISSIONS.USER_UPDATE)
-  activate(@Param('id', ParseUUIDPipe) id: string) {
-    return this.userService.activate(id);
-  }
-
-  // Delete User (admin only) — refuses self-deletion, admin accounts and
-  // accounts that already own financial records.
+  // Delete User
   @RequirePermissions(PERMISSIONS.USER_DELETE)
   @Delete(':id')
   @HttpCode(HttpStatus.OK)
@@ -90,5 +75,19 @@ export class UserController {
       message: `User "${data.username}" deleted`,
       data,
     };
+  }
+
+  // Deactivate User
+  @Patch(':id/deactivate')
+  @RequirePermissions(PERMISSIONS.USER_UPDATE)
+  deactivate(@Param('id', ParseUUIDPipe) id: string) {
+    return this.userService.deactivate(id);
+  }
+
+  // Activate User
+  @Patch(':id/activate')
+  @RequirePermissions(PERMISSIONS.USER_UPDATE)
+  activate(@Param('id', ParseUUIDPipe) id: string) {
+    return this.userService.activate(id);
   }
 }

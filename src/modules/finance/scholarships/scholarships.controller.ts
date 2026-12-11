@@ -26,7 +26,7 @@ import { QueryScholarshipsDto } from './dto/query-scholarships.dto';
 export class ScholarshipsController {
   constructor(private readonly service: ScholarshipsService) {}
 
-  // Grant a scholarship (admin only)
+  // Grant Scholarship
   @RequirePermissions(PERMISSIONS.SCHOLARSHIP_CREATE)
   @Post()
   @HttpCode(HttpStatus.CREATED)
@@ -35,7 +35,7 @@ export class ScholarshipsController {
     return { success: true, message: 'Scholarship granted', data };
   }
 
-  // List scholarships (admin, finance)
+  // Get All Scholarships
   @RequirePermissions(PERMISSIONS.SCHOLARSHIP_READ)
   @Get()
   async findAll(@Query() query: QueryScholarshipsDto) {
@@ -43,8 +43,7 @@ export class ScholarshipsController {
     return { success: true, data: result.data, meta: result.meta };
   }
 
-  // The fee a student is currently carrying (shown before granting a discount).
-  // Declared before ':id' so the literal path is not swallowed by the param.
+  // Get Student Current Fee
   @RequirePermissions(PERMISSIONS.SCHOLARSHIP_READ)
   @Get('current-fee')
   async currentFee(@Query('studentId', ParseUUIDPipe) studentId: string) {
@@ -52,7 +51,7 @@ export class ScholarshipsController {
     return { success: true, data };
   }
 
-  // Get one scholarship (admin, finance)
+  // Get Scholarship By ID
   @RequirePermissions(PERMISSIONS.SCHOLARSHIP_READ)
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
@@ -60,7 +59,7 @@ export class ScholarshipsController {
     return { success: true, data };
   }
 
-  // Update a scholarship (admin only)
+  // Update Scholarship
   @RequirePermissions(PERMISSIONS.SCHOLARSHIP_UPDATE)
   @Patch(':id')
   async update(
@@ -72,7 +71,7 @@ export class ScholarshipsController {
     return { success: true, message: 'Scholarship updated', data };
   }
 
-  // Revoke a scholarship (admin only)
+  // Revoke Scholarship
   @RequirePermissions(PERMISSIONS.SCHOLARSHIP_UPDATE)
   @Post(':id/revoke')
   async revoke(

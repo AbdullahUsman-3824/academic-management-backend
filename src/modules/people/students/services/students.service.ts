@@ -90,8 +90,12 @@ export class StudentsService {
     private readonly systemSettings: SystemSettingsService,
   ) {}
 
-  // ── Enroll one student ────────────────────────────────────────────────────
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
+  // POST /students
+  // Enroll one student
   async create(dto: CreateStudentDto, actorId?: string) {
     const registrationNumber = dto.stdRegNumber.trim().toLowerCase();
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
@@ -241,8 +245,8 @@ export class StudentsService {
     );
   }
 
-  // ── List ──────────────────────────────────────────────────────────────────
-
+  // GET /students
+  // List
   async list(query: QueryStudentsDto): Promise<PaginatedStudents> {
     const page = query.page ?? 1;
     const limit = Math.min(Math.max(1, query.limit ?? 20), 100);
@@ -302,6 +306,90 @@ export class StudentsService {
     };
   }
 
+  // GET /students/:id
+  // Detail
+  async findOne(id: string): Promise<StudentDetail> {
+    const student = await this.prisma.student.findUnique({
+      where: { id },
+      include: detailInclude,
+    });
+
+    if (!student) {
+      throw new NotFoundException('Student not found');
+    }
+
+    return this.toDetail(student);
+  }
+
+  // PATCH /students/:id
+  // Update profile
+  async update(id: string, dto: UpdateStudentDto): Promise<StudentDetail> {
+    return await this.prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.student.findUnique({
+          where: { id },
+          select: { id: true, cnic: true },
+        });
+        if (!existing) throw new NotFoundException('Student not found');
+
+        if (dto.batchId) {
+          const batch = await tx.batch.findUnique({
+            where: { id: dto.batchId },
+          });
+          if (!batch) throw new NotFoundException('Batch not found');
+        }
+
+        if (dto.cnic && dto.cnic !== existing.cnic) {
+          const conflict = await tx.student.findFirst({
+            where: { cnic: dto.cnic, id: { not: id } },
+            select: { id: true },
+          });
+          if (conflict) throw new ConflictException('CNIC already exists');
+        }
+        const student = await tx.student.update({
+          where: { id },
+          data: {
+            ...(dto.batchId !== undefined && { batchId: dto.batchId }),
+            ...(dto.firstName !== undefined && { firstName: dto.firstName }),
+            ...(dto.middleName !== undefined && { middleName: dto.middleName }),
+            ...(dto.lastName !== undefined && { lastName: dto.lastName }),
+            ...(dto.email !== undefined && { email: dto.email }),
+            ...(dto.dateOfBirth !== undefined && {
+              dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : null,
+            }),
+            ...(dto.gender !== undefined && { gender: dto.gender }),
+            ...(dto.cnic !== undefined && { cnic: dto.cnic }),
+            ...(dto.profileImageUrl !== undefined && {
+              profileImageUrl: dto.profileImageUrl,
+            }),
+            ...(dto.phone !== undefined && { phone: dto.phone }),
+            ...(dto.address !== undefined && { address: dto.address }),
+            ...(dto.city !== undefined && { city: dto.city }),
+            ...(dto.guardianName !== undefined && {
+              guardianName: dto.guardianName,
+            }),
+            ...(dto.guardianRelation !== undefined && {
+              guardianRelation: dto.guardianRelation,
+            }),
+            ...(dto.guardianPhone !== undefined && {
+              guardianPhone: dto.guardianPhone,
+            }),
+            ...(dto.guardianCnic !== undefined && {
+              guardianCnic: dto.guardianCnic,
+            }),
+            ...(dto.admissionDate !== undefined && {
+              admissionDate: new Date(dto.admissionDate),
+            }),
+          },
+          include: detailInclude,
+        });
+        return this.toDetail(student);
+      },
+      { maxWait: 10_000, timeout: 30_000 },
+    );
+  }
+
+  // GET /students/options
   async listOptions() {
     const students = await this.prisma.student.findMany({
       select: {
@@ -323,23 +411,8 @@ export class StudentsService {
     }));
   }
 
-  // ── Detail ────────────────────────────────────────────────────────────────
-
-  async findOne(id: string): Promise<StudentDetail> {
-    const student = await this.prisma.student.findUnique({
-      where: { id },
-      include: detailInclude,
-    });
-
-    if (!student) {
-      throw new NotFoundException('Student not found');
-    }
-
-    return this.toDetail(student);
-  }
-
-  // ── Academic history (admin view: every semester, newest first) ───────────
-
+  // GET /students/:id/academic-history
+  // Academic history (admin view: every semester, newest first)
   async getAcademicHistory(id: string): Promise<StudentAcademicHistory> {
     const student = await this.prisma.student.findUnique({
       where: { id },
@@ -446,76 +519,8 @@ export class StudentsService {
     };
   }
 
-  // ── Update profile ────────────────────────────────────────────────────────
-
-  async update(id: string, dto: UpdateStudentDto): Promise<StudentDetail> {
-    return await this.prisma.$transaction(
-      async (tx) => {
-        const existing = await tx.student.findUnique({
-          where: { id },
-          select: { id: true, cnic: true },
-        });
-        if (!existing) throw new NotFoundException('Student not found');
-
-        if (dto.batchId) {
-          const batch = await tx.batch.findUnique({
-            where: { id: dto.batchId },
-          });
-          if (!batch) throw new NotFoundException('Batch not found');
-        }
-
-        if (dto.cnic && dto.cnic !== existing.cnic) {
-          const conflict = await tx.student.findFirst({
-            where: { cnic: dto.cnic, id: { not: id } },
-            select: { id: true },
-          });
-          if (conflict) throw new ConflictException('CNIC already exists');
-        }
-        const student = await tx.student.update({
-          where: { id },
-          data: {
-            ...(dto.batchId !== undefined && { batchId: dto.batchId }),
-            ...(dto.firstName !== undefined && { firstName: dto.firstName }),
-            ...(dto.middleName !== undefined && { middleName: dto.middleName }),
-            ...(dto.lastName !== undefined && { lastName: dto.lastName }),
-            ...(dto.email !== undefined && { email: dto.email }),
-            ...(dto.dateOfBirth !== undefined && {
-              dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : null,
-            }),
-            ...(dto.gender !== undefined && { gender: dto.gender }),
-            ...(dto.cnic !== undefined && { cnic: dto.cnic }),
-            ...(dto.profileImageUrl !== undefined && {
-              profileImageUrl: dto.profileImageUrl,
-            }),
-            ...(dto.phone !== undefined && { phone: dto.phone }),
-            ...(dto.address !== undefined && { address: dto.address }),
-            ...(dto.city !== undefined && { city: dto.city }),
-            ...(dto.guardianName !== undefined && {
-              guardianName: dto.guardianName,
-            }),
-            ...(dto.guardianRelation !== undefined && {
-              guardianRelation: dto.guardianRelation,
-            }),
-            ...(dto.guardianPhone !== undefined && {
-              guardianPhone: dto.guardianPhone,
-            }),
-            ...(dto.guardianCnic !== undefined && {
-              guardianCnic: dto.guardianCnic,
-            }),
-            ...(dto.admissionDate !== undefined && {
-              admissionDate: new Date(dto.admissionDate),
-            }),
-          },
-          include: detailInclude,
-        });
-        return this.toDetail(student);
-      },
-      { maxWait: 10_000, timeout: 30_000 },
-    );
-  }
-
-  // ── Status only ───────────────────────────────────────────────────────────
-
+  // PATCH /students/:id/status
+  // Status only
   async updateStatus(id: string, dto: UpdateStudentStatusDto) {
     await this.ensureExists(id);
 
@@ -528,8 +533,8 @@ export class StudentsService {
     return student;
   }
 
-  // ── Bulk Enrollment ─────────────────────────────────────────────────────────
-
+  // POST /students/bulk
+  // Bulk Enrollment
   async bulkCreate(
     file: {
       buffer: Buffer;
@@ -915,15 +920,11 @@ export class StudentsService {
     };
   }
 
-  // ── Download Template ───────────────────────────────────────────────────────
-
+  // GET /students/bulk/template
+  // Download Template
   async getBulkTemplate(): Promise<Buffer> {
     return buildStudentBulkTemplate();
   }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  STUDENT SELF-SERVICE METHODS
-  // ═══════════════════════════════════════════════════════════════════════════
 
   // GET /students/me
   async getMe(userId: string) {
@@ -1224,7 +1225,9 @@ export class StudentsService {
     return this.toDetail(student);
   }
 
-  // ── Private Helpers ───────────────────────────────────────
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
 
   private toListItem(s: StudentListRow): StudentListItem {
     const record = s.academicRecords[0];

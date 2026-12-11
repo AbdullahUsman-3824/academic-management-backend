@@ -23,7 +23,7 @@ import {
 export class SectionController {
   constructor(private readonly sectionService: SectionService) {}
 
-  // Create Section (optionally copying allocations from another section)
+  // Create Section
   @Post()
   @RequirePermissions(PERMISSIONS.SECTION_CREATE)
   create(
@@ -51,7 +51,17 @@ export class SectionController {
     return this.sectionService.updateSection(batchId, sectionId, dto);
   }
 
-  // Deactivate Section (keeps history, blocks new enrollments/allocations)
+  // Delete Section
+  @Delete(':sectionId')
+  @RequirePermissions(PERMISSIONS.SECTION_DELETE)
+  deleteSection(
+    @Param('batchId', ParseUUIDPipe) batchId: string,
+    @Param('sectionId', ParseUUIDPipe) sectionId: string,
+  ) {
+    return this.sectionService.deleteSection(batchId, sectionId);
+  }
+
+  // Deactivate Section
   @Patch(':sectionId/deactivate')
   @RequirePermissions(PERMISSIONS.SECTION_UPDATE)
   deactivate(
@@ -71,7 +81,7 @@ export class SectionController {
     return this.sectionService.reactivateSection(batchId, sectionId);
   }
 
-  // Transfer History For A Section
+  // Get Section Transfer History
   @Get(':sectionId/transfers')
   @RequirePermissions(PERMISSIONS.SECTION_READ)
   transfers(
@@ -79,16 +89,6 @@ export class SectionController {
     @Param('sectionId', ParseUUIDPipe) sectionId: string,
   ) {
     return this.sectionService.listTransfers(batchId, sectionId);
-  }
-
-  // Delete Section (only when it has no dependencies)
-  @Delete(':sectionId')
-  @RequirePermissions(PERMISSIONS.SECTION_DELETE)
-  deleteSection(
-    @Param('batchId', ParseUUIDPipe) batchId: string,
-    @Param('sectionId', ParseUUIDPipe) sectionId: string,
-  ) {
-    return this.sectionService.deleteSection(batchId, sectionId);
   }
 
   // Move Students Between Sections

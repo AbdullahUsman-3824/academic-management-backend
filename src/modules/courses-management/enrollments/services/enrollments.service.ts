@@ -144,117 +144,6 @@ export class EnrollmentsService {
     );
   }
 
-  // POST /course-enrollments/sync
-  async synchronizeEnrollments(
-    dto: SyncEnrollmentsDto,
-  ): Promise<EnrollmentSyncSummaryDto> {
-    return this.prisma.$transaction(async (tx) => {
-      const [section, session] = await Promise.all([
-        tx.section.findUnique({
-          where: { id: dto.sectionId },
-          select: { id: true, name: true, isActive: true },
-        }),
-        tx.academicSession.findUnique({
-          where: { id: dto.academicSessionId },
-          select: { id: true, name: true, status: true },
-        }),
-      ]);
-      if (!section) throw new NotFoundException('Section not found');
-      if (!section.isActive) {
-        throw new BadRequestException(
-          `Section '${section.name}' is deactivated and cannot receive enrollments.`,
-        );
-      }
-      if (!session) throw new NotFoundException('Academic session not found');
-      if (
-        session.status === AcademicSessionStatus.COMPLETED ||
-        session.status === AcademicSessionStatus.CANCELLED
-      ) {
-        throw new BadRequestException(
-          `Cannot synchronize enrollments for a ${session.status.toLowerCase()} academic session.`,
-        );
-      }
-
-      const [records, allocations] = await Promise.all([
-        tx.studentAcademicRecord.findMany({
-          where: {
-            academicSessionId: dto.academicSessionId,
-            sectionId: dto.sectionId,
-            semester: { number: dto.semesterNumber },
-          },
-          select: { id: true },
-        }),
-        tx.courseAllocation.findMany({
-          where: {
-            academicSessionId: dto.academicSessionId,
-            sectionId: dto.sectionId,
-            status: CourseAllocationStatus.ACTIVE,
-            batchCourseAssignment: {
-              semester: { number: dto.semesterNumber },
-            },
-          },
-          select: { id: true },
-        }),
-      ]);
-
-      const totalExpected = records.length * allocations.length;
-      if (totalExpected === 0) {
-        return {
-          totalExpected,
-          created: 0,
-          alreadyExisting: 0,
-          failed: 0,
-        };
-      }
-
-      const recordIds = records.map((r) => r.id);
-      const allocationIds = allocations.map((a) => a.id);
-
-      const existing = await tx.courseEnrollment.findMany({
-        where: {
-          studentAcademicRecordId: { in: recordIds },
-          allocationId: { in: allocationIds },
-        },
-        select: {
-          studentAcademicRecordId: true,
-          allocationId: true,
-        },
-      });
-
-      const existingPairs = new Set(
-        existing.map((e) => `${e.studentAcademicRecordId}:${e.allocationId}`),
-      );
-
-      const missing: Prisma.CourseEnrollmentCreateManyInput[] = [];
-      for (const recordId of recordIds) {
-        for (const allocationId of allocationIds) {
-          if (existingPairs.has(`${recordId}:${allocationId}`)) continue;
-          missing.push({
-            studentAcademicRecordId: recordId,
-            allocationId,
-            status: CourseEnrollmentStatus.ENROLLED,
-            isExtra: false,
-          });
-        }
-      }
-
-      const result =
-        missing.length > 0
-          ? await tx.courseEnrollment.createMany({
-              data: missing,
-              skipDuplicates: true,
-            })
-          : { count: 0 };
-
-      return {
-        totalExpected,
-        created: result.count,
-        alreadyExisting: totalExpected - result.count,
-        failed: 0,
-      };
-    });
-  }
-
   // GET /course-enrollments
   async listCourseEnrollments(academicSessionId: string, sectionId: string) {
     const [academicSession, section] = await Promise.all([
@@ -391,19 +280,6 @@ export class EnrollmentsService {
     };
   }
 
-  // GET /course-enrollments/:allocationId/students
-  async listAllocationStudents(
-    allocationId: string,
-    query: EnrollmentRosterQueryDto,
-  ) {
-    return this.getAllocationRoster(
-      allocationId,
-      query,
-      query.page ?? 1,
-      query.limit ?? 20,
-    );
-  }
-
   // GET /course-enrollments/:id
   async findOne(id: string) {
     const enrollment = await this.prisma.courseEnrollment.findUnique({
@@ -467,6 +343,130 @@ export class EnrollmentsService {
         enrollment.isExtra,
       ),
     };
+  }
+
+  // POST /course-enrollments/sync
+  async synchronizeEnrollments(
+    dto: SyncEnrollmentsDto,
+  ): Promise<EnrollmentSyncSummaryDto> {
+    return this.prisma.$transaction(async (tx) => {
+      const [section, session] = await Promise.all([
+        tx.section.findUnique({
+          where: { id: dto.sectionId },
+          select: { id: true, name: true, isActive: true },
+        }),
+        tx.academicSession.findUnique({
+          where: { id: dto.academicSessionId },
+          select: { id: true, name: true, status: true },
+        }),
+      ]);
+      if (!section) throw new NotFoundException('Section not found');
+      if (!section.isActive) {
+        throw new BadRequestException(
+          `Section '${section.name}' is deactivated and cannot receive enrollments.`,
+        );
+      }
+      if (!session) throw new NotFoundException('Academic session not found');
+      if (
+        session.status === AcademicSessionStatus.COMPLETED ||
+        session.status === AcademicSessionStatus.CANCELLED
+      ) {
+        throw new BadRequestException(
+          `Cannot synchronize enrollments for a ${session.status.toLowerCase()} academic session.`,
+        );
+      }
+
+      const [records, allocations] = await Promise.all([
+        tx.studentAcademicRecord.findMany({
+          where: {
+            academicSessionId: dto.academicSessionId,
+            sectionId: dto.sectionId,
+            semester: { number: dto.semesterNumber },
+          },
+          select: { id: true },
+        }),
+        tx.courseAllocation.findMany({
+          where: {
+            academicSessionId: dto.academicSessionId,
+            sectionId: dto.sectionId,
+            status: CourseAllocationStatus.ACTIVE,
+            batchCourseAssignment: {
+              semester: { number: dto.semesterNumber },
+            },
+          },
+          select: { id: true },
+        }),
+      ]);
+
+      const totalExpected = records.length * allocations.length;
+      if (totalExpected === 0) {
+        return {
+          totalExpected,
+          created: 0,
+          alreadyExisting: 0,
+          failed: 0,
+        };
+      }
+
+      const recordIds = records.map((r) => r.id);
+      const allocationIds = allocations.map((a) => a.id);
+
+      const existing = await tx.courseEnrollment.findMany({
+        where: {
+          studentAcademicRecordId: { in: recordIds },
+          allocationId: { in: allocationIds },
+        },
+        select: {
+          studentAcademicRecordId: true,
+          allocationId: true,
+        },
+      });
+
+      const existingPairs = new Set(
+        existing.map((e) => `${e.studentAcademicRecordId}:${e.allocationId}`),
+      );
+
+      const missing: Prisma.CourseEnrollmentCreateManyInput[] = [];
+      for (const recordId of recordIds) {
+        for (const allocationId of allocationIds) {
+          if (existingPairs.has(`${recordId}:${allocationId}`)) continue;
+          missing.push({
+            studentAcademicRecordId: recordId,
+            allocationId,
+            status: CourseEnrollmentStatus.ENROLLED,
+            isExtra: false,
+          });
+        }
+      }
+
+      const result =
+        missing.length > 0
+          ? await tx.courseEnrollment.createMany({
+              data: missing,
+              skipDuplicates: true,
+            })
+          : { count: 0 };
+
+      return {
+        totalExpected,
+        created: result.count,
+        alreadyExisting: totalExpected - result.count,
+        failed: 0,
+      };
+    });
+  }
+
+  // GET /course-enrollments/:allocationId/students
+  async listAllocationStudents(
+    allocationId: string,
+    query: EnrollmentRosterQueryDto,
+  ) {
+    return this.getAllocationRoster(
+      allocationId,
+      query,
+      query.page ?? 1,
+      query.limit ?? 20,
+    );
   }
 
   // PATCH /course-enrollments/:id/drop

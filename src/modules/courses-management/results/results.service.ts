@@ -60,6 +60,11 @@ export interface BulkResultImportSummary {
 export class ResultsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // GET /results/bulk-entry
   async generateBulkEntryTemplate(
     academicSessionId?: string,
   ): Promise<BulkEntryTemplateResult> {
@@ -160,6 +165,7 @@ export class ResultsService {
     return { buffer, fileName: BULK_RESULTS_FILE_NAME };
   }
 
+  // POST /results/bulk-entry
   async importBulkResults(
     file: UploadedExcelFile,
     academicSessionId?: string,
@@ -419,6 +425,7 @@ export class ResultsService {
     return summary;
   }
 
+  // GET /results/eligible-batches
   async getEligibleBatchesForPreview(academicSessionId?: string) {
     const session = await this.resolveSession(academicSessionId);
 
@@ -498,6 +505,7 @@ export class ResultsService {
     return { academicSession: session, batches };
   }
 
+  // GET /results/batches/:batchId/preview
   async previewBatchResults(batchId: string, academicSessionId?: string) {
     const session = await this.resolveSession(academicSessionId);
     const context = await this.getBatchReviewContext(
@@ -601,6 +609,7 @@ export class ResultsService {
     };
   }
 
+  // POST /results/batch/:batchId/finalize
   async finalizeBatchResults(
     batchId: string,
     changes: Array<{ courseEnrollmentId: string; result: CourseResult }>,
@@ -773,6 +782,7 @@ export class ResultsService {
     );
   }
 
+  // GET /results/batches/:batchId/history
   async getBatchResultHistory(batchId: string, academicSessionId: string) {
     const batch = await this.prisma.batch.findUnique({
       where: { id: batchId },
@@ -908,6 +918,10 @@ export class ResultsService {
       students,
     };
   }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
 
   private async getBatchReviewContext(
     batchId: string,

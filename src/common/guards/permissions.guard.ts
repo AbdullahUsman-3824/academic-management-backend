@@ -56,7 +56,7 @@ export class PermissionsGuard implements CanActivate {
     const handlerName = context.getHandler().name;
     if (
       user.mustChangePassword &&
-      !['updatePassword', 'getMe', 'logout'].includes(handlerName)
+      !['updatePassword', 'updateOwnAccount', 'getMe', 'logout'].includes(handlerName)
     ) {
       throw new ForbiddenException({
         message: 'Change your password before continuing',

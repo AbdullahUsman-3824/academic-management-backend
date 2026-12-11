@@ -11,6 +11,10 @@ import { ROLES } from '../../../common/constants/roles';
 export class RolePermissionService {
   constructor(private readonly prisma: PrismaService) {}
 
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
   /**
    * Assign a permission to a role.
    * Throws ConflictException if the mapping already exists.

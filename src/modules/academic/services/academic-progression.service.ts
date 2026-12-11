@@ -105,253 +105,11 @@ interface Plan {
 export class AcademicProgressionService {
   constructor(private readonly prisma: PrismaService) {}
 
-  // ══════════════════════════════════════════════════════════════════════════
-  // SHARED HELPERS
-  // ══════════════════════════════════════════════════════════════════════════
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
-  /**
-   * Progression targets the session students are moving INTO, so it must be
-   * the active one. `progressed` is informational only: a session may be
-   * progressed again later (e.g. once late final results let final-semester
-   * students graduate). Students already holding a record in the session are
-   * simply no longer eligible.
-   */
-  private async resolveSessionForProgression(academicSessionId?: string) {
-    const session = academicSessionId
-      ? await this.prisma.academicSession.findUnique({
-          where: { id: academicSessionId },
-          select: { id: true, name: true, status: true },
-        })
-      : await this.prisma.academicSession.findFirst({
-          where: { status: AcademicSessionStatus.ACTIVE },
-          select: { id: true, name: true, status: true },
-          orderBy: { startDate: 'desc' },
-        });
-
-    if (!session) {
-      throw new NotFoundException(
-        academicSessionId
-          ? `Academic session ${academicSessionId} not found`
-          : 'No ACTIVE academic session found for progression',
-      );
-    }
-
-    if (session.status !== AcademicSessionStatus.ACTIVE) {
-      throw new BadRequestException(`Session "${session.name}" is not ACTIVE`);
-    }
-
-    return session;
-  }
-
-  /**
-   * Eligible students: ACTIVE, in an ACTIVE batch, holding a record in an
-   * earlier session, and not yet holding a record in the target session.
-   */
-  private async getEligibleStudents(sessionId: string): Promise<StudentRow[]> {
-    return this.prisma.student.findMany({
-      where: {
-        status: { equals: 'active', mode: 'insensitive' },
-        batch: { status: BatchStatus.ACTIVE },
-        AND: [
-          {
-            academicRecords: {
-              some: { academicSessionId: { not: sessionId } },
-            },
-          },
-          { academicRecords: { none: { academicSessionId: sessionId } } },
-        ],
-      },
-      select: {
-        id: true,
-        stdRegNumber: true,
-        firstName: true,
-        middleName: true,
-        lastName: true,
-        batchId: true,
-        batch: {
-          select: {
-            id: true,
-            name: true,
-            programDuration: true,
-            sections: {
-              where: { isActive: true },
-              select: { id: true, name: true },
-              orderBy: { name: 'asc' },
-            },
-          },
-        },
-        academicRecords: {
-          where: { academicSessionId: { not: sessionId } },
-          orderBy: { semester: { number: 'desc' } },
-          take: 1,
-          select: {
-            id: true,
-            status: true,
-            semesterId: true,
-            semester: { select: { id: true, number: true, maxCredits: true } },
-            sectionId: true,
-            section: { select: { name: true } },
-            courseEnrollments: {
-              where: { status: { not: CourseEnrollmentStatus.DROPPED } },
-              select: {
-                status: true,
-                attemptNumber: true,
-                courseResult: {
-                  select: { status: true, result: true },
-                },
-                allocation: {
-                  select: {
-                    batchCourseAssignment: {
-                      select: {
-                        courseId: true,
-                        course: {
-                          select: {
-                            code: true,
-                            name: true,
-                            creditHours: true,
-                          },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-      orderBy: [{ batch: { name: 'asc' } }, { stdRegNumber: 'asc' }],
-    }) as unknown as Promise<StudentRow[]>;
-  }
-
-  /**
-   * A course counts as PASSED only when its result is FINALIZED as PASS (or
-   * the enrollment already carries a terminal COMPLETED status). FAILED means a
-   * finalized FAIL. Anything else still open is *pending*: results may be
-   * finalized after the teaching session ends.
-   */
-  private classify(
-    latest: StudentRow['academicRecords'][number],
-    programDuration: number,
-  ): SemesterState {
-    const current = latest.semester.number;
-    const max = programDuration * 2;
-    const defaultTarget = Math.min(current + 1, max);
-
-    const failed = new Map<string, FailedCourse>();
-    let pendingCount = 0;
-
-    for (const enrollment of latest.courseEnrollments) {
-      const course = enrollment.allocation.batchCourseAssignment.course;
-      const finalized = enrollment.courseResult?.status === ResultStatus.FINALIZED;
-
-      if (
-        (finalized && enrollment.courseResult?.result === CourseResult.PASS) ||
-        enrollment.status === CourseEnrollmentStatus.COMPLETED
-      ) {
-        continue;
-      }
-      if (
-        (finalized && enrollment.courseResult?.result === CourseResult.FAIL) ||
-        enrollment.status === CourseEnrollmentStatus.FAILED
-      ) {
-        failed.set(course.code + ':' + course.name, {
-          courseId: enrollment.allocation.batchCourseAssignment.courseId,
-          code: course.code,
-          name: course.name,
-          creditHours: course.creditHours,
-        });
-        continue;
-      }
-      pendingCount++;
-    }
-
-    return {
-      current,
-      max,
-      defaultTarget,
-      isFinal: current >= max,
-      failed: [...failed.values()],
-      pendingCount,
-    };
-  }
-
-  private computeOutcome(
-    state: SemesterState,
-    adjustedTarget: number | undefined,
-  ): { outcome: ProgressionOutcome; targetSemester: number; reason?: string } {
-    // An explicit adjustment may hold a student back (or move them ahead).
-    if (adjustedTarget !== undefined) {
-      if (adjustedTarget === state.current) {
-        return { outcome: 'REPEAT', targetSemester: state.current };
-      }
-      return { outcome: 'PROMOTE', targetSemester: adjustedTarget };
-    }
-
-    if (state.isFinal) {
-      if (state.pendingCount > 0) {
-        return {
-          outcome: 'INELIGIBLE',
-          targetSemester: state.current,
-          reason:
-            'Final-semester results are not finalized yet. Finalize them and run progression again.',
-        };
-      }
-      if (state.failed.length > 0) {
-        return { outcome: 'REPEAT', targetSemester: state.current };
-      }
-      return { outcome: 'GRADUATE', targetSemester: state.current };
-    }
-
-    return { outcome: 'PROMOTE', targetSemester: state.defaultTarget };
-  }
-
-  private buildPlan(
-    student: StudentRow,
-    adjustments: Map<string, number>,
-    sectionAssignments: Map<string, string>,
-  ): Plan {
-    const latest = student.academicRecords[0];
-    const state = this.classify(latest, student.batch.programDuration);
-    const { outcome, targetSemester, reason } = this.computeOutcome(
-      state,
-      adjustments.get(student.id),
-    );
-
-    if (outcome !== 'GRADUATE' && targetSemester > state.max) {
-      throw new BadRequestException(
-        `Target semester ${targetSemester} exceeds the program duration for ${student.stdRegNumber}.`,
-      );
-    }
-
-    const requestedSectionId =
-      sectionAssignments.get(student.id) ?? latest.sectionId;
-    const targetSection = student.batch.sections.find(
-      (section) => section.id === requestedSectionId,
-    );
-
-    if (outcome !== 'GRADUATE' && outcome !== 'INELIGIBLE' && !targetSection) {
-      throw new BadRequestException(
-        `Target section for ${student.stdRegNumber} is inactive or does not belong to batch "${student.batch.name}". Assign an active section.`,
-      );
-    }
-
-    return {
-      student,
-      latest,
-      state,
-      outcome,
-      targetSemester,
-      targetSemesterId: latest.semester.id,
-      targetSectionId: targetSection?.id ?? latest.sectionId,
-      reason,
-    };
-  }
-
-  // ══════════════════════════════════════════════════════════════════════════
-  // PREVIEW (read only)
-  // ══════════════════════════════════════════════════════════════════════════
-
+  // GET /academics/progression/preview
   async getPreview(
     academicSessionId?: string,
   ): Promise<ProgressionPreviewResponse> {
@@ -479,10 +237,7 @@ export class AcademicProgressionService {
     };
   }
 
-  // ══════════════════════════════════════════════════════════════════════════
-  // IMPLEMENT (the only write operation)
-  // ══════════════════════════════════════════════════════════════════════════
-
+  // POST /academics/progression/implement
   /**
    * Creates the next semester's academic record for every included student,
    * auto-enrolls them in the target section's active allocations, re-enrolls
@@ -1016,6 +771,249 @@ export class AcademicProgressionService {
       retakeEnrollmentsCreated,
       batchCompleted,
       warnings,
+    };
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
+  /**
+   * Progression targets the session students are moving INTO, so it must be
+   * the active one. `progressed` is informational only: a session may be
+   * progressed again later (e.g. once late final results let final-semester
+   * students graduate). Students already holding a record in the session are
+   * simply no longer eligible.
+   */
+  private async resolveSessionForProgression(academicSessionId?: string) {
+    const session = academicSessionId
+      ? await this.prisma.academicSession.findUnique({
+          where: { id: academicSessionId },
+          select: { id: true, name: true, status: true },
+        })
+      : await this.prisma.academicSession.findFirst({
+          where: { status: AcademicSessionStatus.ACTIVE },
+          select: { id: true, name: true, status: true },
+          orderBy: { startDate: 'desc' },
+        });
+
+    if (!session) {
+      throw new NotFoundException(
+        academicSessionId
+          ? `Academic session ${academicSessionId} not found`
+          : 'No ACTIVE academic session found for progression',
+      );
+    }
+
+    if (session.status !== AcademicSessionStatus.ACTIVE) {
+      throw new BadRequestException(`Session "${session.name}" is not ACTIVE`);
+    }
+
+    return session;
+  }
+
+  /**
+   * Eligible students: ACTIVE, in an ACTIVE batch, holding a record in an
+   * earlier session, and not yet holding a record in the target session.
+   */
+  private async getEligibleStudents(sessionId: string): Promise<StudentRow[]> {
+    return this.prisma.student.findMany({
+      where: {
+        status: { equals: 'active', mode: 'insensitive' },
+        batch: { status: BatchStatus.ACTIVE },
+        AND: [
+          {
+            academicRecords: {
+              some: { academicSessionId: { not: sessionId } },
+            },
+          },
+          { academicRecords: { none: { academicSessionId: sessionId } } },
+        ],
+      },
+      select: {
+        id: true,
+        stdRegNumber: true,
+        firstName: true,
+        middleName: true,
+        lastName: true,
+        batchId: true,
+        batch: {
+          select: {
+            id: true,
+            name: true,
+            programDuration: true,
+            sections: {
+              where: { isActive: true },
+              select: { id: true, name: true },
+              orderBy: { name: 'asc' },
+            },
+          },
+        },
+        academicRecords: {
+          where: { academicSessionId: { not: sessionId } },
+          orderBy: { semester: { number: 'desc' } },
+          take: 1,
+          select: {
+            id: true,
+            status: true,
+            semesterId: true,
+            semester: { select: { id: true, number: true, maxCredits: true } },
+            sectionId: true,
+            section: { select: { name: true } },
+            courseEnrollments: {
+              where: { status: { not: CourseEnrollmentStatus.DROPPED } },
+              select: {
+                status: true,
+                attemptNumber: true,
+                courseResult: {
+                  select: { status: true, result: true },
+                },
+                allocation: {
+                  select: {
+                    batchCourseAssignment: {
+                      select: {
+                        courseId: true,
+                        course: {
+                          select: {
+                            code: true,
+                            name: true,
+                            creditHours: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      orderBy: [{ batch: { name: 'asc' } }, { stdRegNumber: 'asc' }],
+    }) as unknown as Promise<StudentRow[]>;
+  }
+
+  /**
+   * A course counts as PASSED only when its result is FINALIZED as PASS (or
+   * the enrollment already carries a terminal COMPLETED status). FAILED means a
+   * finalized FAIL. Anything else still open is *pending*: results may be
+   * finalized after the teaching session ends.
+   */
+  private classify(
+    latest: StudentRow['academicRecords'][number],
+    programDuration: number,
+  ): SemesterState {
+    const current = latest.semester.number;
+    const max = programDuration * 2;
+    const defaultTarget = Math.min(current + 1, max);
+
+    const failed = new Map<string, FailedCourse>();
+    let pendingCount = 0;
+
+    for (const enrollment of latest.courseEnrollments) {
+      const course = enrollment.allocation.batchCourseAssignment.course;
+      const finalized = enrollment.courseResult?.status === ResultStatus.FINALIZED;
+
+      if (
+        (finalized && enrollment.courseResult?.result === CourseResult.PASS) ||
+        enrollment.status === CourseEnrollmentStatus.COMPLETED
+      ) {
+        continue;
+      }
+      if (
+        (finalized && enrollment.courseResult?.result === CourseResult.FAIL) ||
+        enrollment.status === CourseEnrollmentStatus.FAILED
+      ) {
+        failed.set(course.code + ':' + course.name, {
+          courseId: enrollment.allocation.batchCourseAssignment.courseId,
+          code: course.code,
+          name: course.name,
+          creditHours: course.creditHours,
+        });
+        continue;
+      }
+      pendingCount++;
+    }
+
+    return {
+      current,
+      max,
+      defaultTarget,
+      isFinal: current >= max,
+      failed: [...failed.values()],
+      pendingCount,
+    };
+  }
+
+  private computeOutcome(
+    state: SemesterState,
+    adjustedTarget: number | undefined,
+  ): { outcome: ProgressionOutcome; targetSemester: number; reason?: string } {
+    // An explicit adjustment may hold a student back (or move them ahead).
+    if (adjustedTarget !== undefined) {
+      if (adjustedTarget === state.current) {
+        return { outcome: 'REPEAT', targetSemester: state.current };
+      }
+      return { outcome: 'PROMOTE', targetSemester: adjustedTarget };
+    }
+
+    if (state.isFinal) {
+      if (state.pendingCount > 0) {
+        return {
+          outcome: 'INELIGIBLE',
+          targetSemester: state.current,
+          reason:
+            'Final-semester results are not finalized yet. Finalize them and run progression again.',
+        };
+      }
+      if (state.failed.length > 0) {
+        return { outcome: 'REPEAT', targetSemester: state.current };
+      }
+      return { outcome: 'GRADUATE', targetSemester: state.current };
+    }
+
+    return { outcome: 'PROMOTE', targetSemester: state.defaultTarget };
+  }
+
+  private buildPlan(
+    student: StudentRow,
+    adjustments: Map<string, number>,
+    sectionAssignments: Map<string, string>,
+  ): Plan {
+    const latest = student.academicRecords[0];
+    const state = this.classify(latest, student.batch.programDuration);
+    const { outcome, targetSemester, reason } = this.computeOutcome(
+      state,
+      adjustments.get(student.id),
+    );
+
+    if (outcome !== 'GRADUATE' && targetSemester > state.max) {
+      throw new BadRequestException(
+        `Target semester ${targetSemester} exceeds the program duration for ${student.stdRegNumber}.`,
+      );
+    }
+
+    const requestedSectionId =
+      sectionAssignments.get(student.id) ?? latest.sectionId;
+    const targetSection = student.batch.sections.find(
+      (section) => section.id === requestedSectionId,
+    );
+
+    if (outcome !== 'GRADUATE' && outcome !== 'INELIGIBLE' && !targetSection) {
+      throw new BadRequestException(
+        `Target section for ${student.stdRegNumber} is inactive or does not belong to batch "${student.batch.name}". Assign an active section.`,
+      );
+    }
+
+    return {
+      student,
+      latest,
+      state,
+      outcome,
+      targetSemester,
+      targetSemesterId: latest.semester.id,
+      targetSectionId: targetSection?.id ?? latest.sectionId,
+      reason,
     };
   }
 }

@@ -17,92 +17,11 @@ type TxClient = Prisma.TransactionClient;
 export class BatchCurriculumService {
   constructor(private readonly prisma: PrismaService) {}
 
-  private maxSemesterNumber(programDuration: number): number {
-    return programDuration * 2;
-  }
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
-  private async getApplicableSemesters(
-    client: TxClient | PrismaService,
-    batch: { programDuration: number },
-  ) {
-    return client.semester.findMany({
-      where: {
-        isActive: true,
-        number: { lte: this.maxSemesterNumber(batch.programDuration), gte: 1 },
-      },
-      orderBy: { number: 'asc' },
-    });
-  }
-
-  private async mapCurriculum(
-    client: TxClient | PrismaService,
-    batch: { id: string; name: string; programDuration: number },
-  ) {
-    const semesters = await this.getApplicableSemesters(client, batch);
-    const semesterIds = semesters.map((semester) => semester.id);
-    const [assignments, batchSemesters] = await Promise.all([
-      client.batchCourseAssignment.findMany({
-        where: { batchId: batch.id, semesterId: { in: semesterIds } },
-        include: {
-          course: {
-            select: {
-              id: true,
-              code: true,
-              name: true,
-              description: true,
-              creditHours: true,
-            },
-          },
-        },
-        orderBy: [{ displayOrder: 'asc' }, { course: { code: 'asc' } }],
-      }),
-      client.batchSemester.findMany({
-        where: { batchId: batch.id, semesterId: { in: semesterIds } },
-        select: { semesterId: true, status: true, lockedAt: true },
-      }),
-    ]);
-
-    const lockBySemester = new Map(
-      batchSemesters.map((row) => [
-        row.semesterId,
-        row.lockedAt !== null ||
-          row.status === 'ACTIVE' ||
-          row.status === 'COMPLETED',
-      ]),
-    );
-
-    return {
-      batch: { id: batch.id, name: batch.name },
-      semesters: semesters.map((semester) => {
-        const courses = assignments
-          .filter((assignment) => assignment.semesterId === semester.id)
-          .map((assignment) => ({
-            assignmentId: assignment.id,
-            courseId: assignment.course.id,
-            code: assignment.course.code,
-            name: assignment.course.name,
-            description: assignment.course.description,
-            creditHours: assignment.course.creditHours,
-            displayOrder: assignment.displayOrder,
-          }));
-
-        return {
-          semesterId: semester.id,
-          semesterNumber: semester.number,
-          minCredits: semester.minCredits,
-          maxCredits: semester.maxCredits,
-          isLocked: lockBySemester.get(semester.id) ?? false,
-          courses,
-          totalCourses: courses.length,
-          totalCreditHours: courses.reduce(
-            (total, course) => total + course.creditHours,
-            0,
-          ),
-        };
-      }),
-    };
-  }
-
+  // GET /batches/:batchId/curriculum
   async getCurriculum(batchId: string) {
     const batch = await this.prisma.batch.findUnique({
       where: { id: batchId },
@@ -114,6 +33,7 @@ export class BatchCurriculumService {
     return this.mapCurriculum(this.prisma, batch);
   }
 
+  // GET /batches/:targetBatchId/curriculum/copy-preview
   async getCopyPreview(
     targetBatchId: string,
     query: CopyCurriculumPreviewQueryDto,
@@ -183,6 +103,7 @@ export class BatchCurriculumService {
     };
   }
 
+  // PUT /batches/:batchId/curriculum
   async saveCurriculum(batchId: string, dto: SaveCurriculumDto) {
     await this.prisma.$transaction(async (tx) => {
       const batch = await tx.batch.findUnique({
@@ -383,5 +304,95 @@ export class BatchCurriculumService {
     });
 
     return this.getCurriculum(batchId);
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
+  private maxSemesterNumber(programDuration: number): number {
+    return programDuration * 2;
+  }
+
+  private async getApplicableSemesters(
+    client: TxClient | PrismaService,
+    batch: { programDuration: number },
+  ) {
+    return client.semester.findMany({
+      where: {
+        isActive: true,
+        number: { lte: this.maxSemesterNumber(batch.programDuration), gte: 1 },
+      },
+      orderBy: { number: 'asc' },
+    });
+  }
+
+  private async mapCurriculum(
+    client: TxClient | PrismaService,
+    batch: { id: string; name: string; programDuration: number },
+  ) {
+    const semesters = await this.getApplicableSemesters(client, batch);
+    const semesterIds = semesters.map((semester) => semester.id);
+    const [assignments, batchSemesters] = await Promise.all([
+      client.batchCourseAssignment.findMany({
+        where: { batchId: batch.id, semesterId: { in: semesterIds } },
+        include: {
+          course: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              description: true,
+              creditHours: true,
+            },
+          },
+        },
+        orderBy: [{ displayOrder: 'asc' }, { course: { code: 'asc' } }],
+      }),
+      client.batchSemester.findMany({
+        where: { batchId: batch.id, semesterId: { in: semesterIds } },
+        select: { semesterId: true, status: true, lockedAt: true },
+      }),
+    ]);
+
+    const lockBySemester = new Map(
+      batchSemesters.map((row) => [
+        row.semesterId,
+        row.lockedAt !== null ||
+          row.status === 'ACTIVE' ||
+          row.status === 'COMPLETED',
+      ]),
+    );
+
+    return {
+      batch: { id: batch.id, name: batch.name },
+      semesters: semesters.map((semester) => {
+        const courses = assignments
+          .filter((assignment) => assignment.semesterId === semester.id)
+          .map((assignment) => ({
+            assignmentId: assignment.id,
+            courseId: assignment.course.id,
+            code: assignment.course.code,
+            name: assignment.course.name,
+            description: assignment.course.description,
+            creditHours: assignment.course.creditHours,
+            displayOrder: assignment.displayOrder,
+          }));
+
+        return {
+          semesterId: semester.id,
+          semesterNumber: semester.number,
+          minCredits: semester.minCredits,
+          maxCredits: semester.maxCredits,
+          isLocked: lockBySemester.get(semester.id) ?? false,
+          courses,
+          totalCourses: courses.length,
+          totalCreditHours: courses.reduce(
+            (total, course) => total + course.creditHours,
+            0,
+          ),
+        };
+      }),
+    };
   }
 }

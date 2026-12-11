@@ -15,11 +15,7 @@ import { Public } from '../../common/decorators/public.decorator';
 export class SystemSettingsController {
   constructor(private readonly settings: SystemSettingsService, private readonly prisma: PrismaService) {}
 
-  private async assertAdmin(user: SafeUser) {
-    const role = await this.prisma.role.findUnique({ where: { id: user.roleId }, select: { name: true } });
-    if (role?.name !== ROLES.ADMIN) throw new ForbiddenException('System Settings are restricted to administrators');
-  }
-
+  // Get All System Settings
   @Get()
   @RequirePermissions(PERMISSIONS.SYSTEM_SETTINGS_READ)
   async list(@CurrentUser() user: SafeUser) {
@@ -27,21 +23,12 @@ export class SystemSettingsController {
     return this.settings.list(undefined, admin?.name === ROLES.ADMIN);
   }
 
-  @Get('public/institution')
-  @Public()
-  institutionConfig() { return this.settings.getInstitutionConfig(); }
-
+  // Get System Settings Audit Logs
   @Get('audit-logs')
   @RequirePermissions(PERMISSIONS.SYSTEM_SETTINGS_READ)
   async auditLogs(@CurrentUser() user: SafeUser) { await this.assertAdmin(user); return this.settings.auditLogs(); }
 
-  @Get('category/:category')
-  @RequirePermissions(PERMISSIONS.SYSTEM_SETTINGS_READ)
-  async listCategory(@Param('category') category: string, @CurrentUser() user: SafeUser) {
-    const admin = await this.prisma.role.findUnique({ where: { id: user.roleId }, select: { name: true } });
-    return this.settings.list(category, admin?.name === ROLES.ADMIN);
-  }
-
+  // Get System Setting By Key
   @Get(':key')
   @RequirePermissions(PERMISSIONS.SYSTEM_SETTINGS_READ)
   async get(@Param('key') key: string, @CurrentUser() user: SafeUser) {
@@ -52,6 +39,7 @@ export class SystemSettingsController {
     return this.settings.getPublic(key);
   }
 
+  // Bulk Update System Settings
   @Patch('bulk')
   @RequirePermissions(PERMISSIONS.SYSTEM_SETTINGS_UPDATE)
   async bulk(@Body() dto: BulkUpdateSettingsDto, @CurrentUser() user: SafeUser) {
@@ -59,10 +47,29 @@ export class SystemSettingsController {
     return this.settings.bulkUpdate(dto.settings, user.id);
   }
 
+  // Update System Setting
   @Patch(':key')
   @RequirePermissions(PERMISSIONS.SYSTEM_SETTINGS_UPDATE)
   async update(@Param('key') key: string, @Body() dto: UpdateSettingDto, @CurrentUser() user: SafeUser) {
     await this.assertAdmin(user);
     return this.settings.update(key, dto.value, user.id);
+  }
+
+  // Get Public Institution Settings
+  @Get('public/institution')
+  @Public()
+  institutionConfig() { return this.settings.getInstitutionConfig(); }
+
+  // Get System Settings By Category
+  @Get('category/:category')
+  @RequirePermissions(PERMISSIONS.SYSTEM_SETTINGS_READ)
+  async listCategory(@Param('category') category: string, @CurrentUser() user: SafeUser) {
+    const admin = await this.prisma.role.findUnique({ where: { id: user.roleId }, select: { name: true } });
+    return this.settings.list(category, admin?.name === ROLES.ADMIN);
+  }
+
+  private async assertAdmin(user: SafeUser) {
+    const role = await this.prisma.role.findUnique({ where: { id: user.roleId }, select: { name: true } });
+    if (role?.name !== ROLES.ADMIN) throw new ForbiddenException('System Settings are restricted to administrators');
   }
 }

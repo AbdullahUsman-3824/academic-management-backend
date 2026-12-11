@@ -6,7 +6,7 @@ import { Public } from './common/decorators/public.decorator';
 export class AppController {
   constructor(private readonly appService: AppService) {}
 
-  // Get Hello (health check — publicly reachable)
+  // Get Hello
   @Public()
   @Get()
   @Public()

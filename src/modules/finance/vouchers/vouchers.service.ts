@@ -69,64 +69,94 @@ export class VouchersService {
     ),
   ) {}
 
-  private async institutionSettings(): Promise<ChallanInstitutionSettings> {
-    return await loadInstitutionConfig(this.prisma) as ChallanInstitutionSettings;
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // GET /finance/vouchers
+  async findAll(query: QueryVouchersDto) {
+    // Keep the persisted statuses current even between sweeps so the EXPIRED
+    // filter never misses a challan whose window just closed.
+    await this.expireOverdueVouchers();
+
+    const page = Math.max(1, query.page ?? 1);
+    const limit = Math.min(100, Math.max(1, query.limit ?? 20));
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.FeeVoucherWhereInput = {
+      ...(query.studentFeeRecordId && {
+        studentFeeRecordId: query.studentFeeRecordId,
+      }),
+      ...(query.studentId && {
+        studentFeeRecord: { studentId: query.studentId },
+      }),
+      ...(query.installmentId && { installmentId: query.installmentId }),
+      ...(query.status && { status: query.status }),
+    };
+
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.feeVoucher.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          studentFeeRecord: {
+            select: {
+              id: true,
+              student: {
+                select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
+              },
+            },
+          },
+          installment: { select: { id: true, sequence: true } },
+        },
+      }),
+      this.prisma.feeVoucher.count({ where }),
+    ], { timeout: 20_000 });
+
+    // Expiry is derived on read as well: a challan nobody paid past its due
+    // date is EXPIRED even if a concurrent sweep has not persisted it yet, so
+    // the desk can reissue it with the late fine.
+    const today = await this.expiry.startOfToday();
+    const withStatus = data.map((v) => ({
+      ...v,
+      effectiveStatus: this.expiry.effectiveStatus(v, today),
+    }));
+
+    return {
+      data: withStatus,
+      meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
+    };
   }
 
-  /** Delegates to the shared lazy-expiry helper (also used by student fees). */
-  expireOverdueVouchers(): Promise<number> {
-    return this.expiry.expireOverdueVouchers();
-  }
+  // GET /finance/vouchers/:id
+  async findOne(id: string) {
+    await this.expireOverdueVouchers();
 
-  private isUnique(e: unknown): boolean {
-    return (
-      e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002'
-    );
-  }
-
-  private loadRecord(id: string): Promise<RecordWithDetails | null> {
-    return this.prisma.studentFeeRecord.findUnique({
+    const voucher = await this.prisma.feeVoucher.findUnique({
       where: { id },
-      include: RECORD_INCLUDE,
+      include: {
+        studentFeeRecord: {
+          select: {
+            id: true,
+            student: {
+              select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
+            },
+          },
+        },
+        installment: { select: { id: true, sequence: true, amount: true } },
+        reissuedFrom: { select: { id: true, voucherNo: true } },
+      },
     });
+    if (!voucher) throw new NotFoundException('Voucher not found');
+    return {
+      ...voucher,
+      effectiveStatus: this.expiry.effectiveStatus(voucher, await this.expiry.startOfToday()),
+    };
   }
 
-  /**
-   * Sequence allocation must follow the highest number already issued, not the
-   * row count: numbers are never reused after deletions, and earlier retries
-   * can leave gaps. Counting makes new batches collide with live challans.
-   */
-  private async lastVoucherSeq(year: number): Promise<number> {
-    const prefix = `LAW-${year}-`;
-    const latest = await this.prisma.feeVoucher.findFirst({
-      where: { voucherNo: { startsWith: prefix } },
-      orderBy: { voucherNo: 'desc' },
-      select: { voucherNo: true },
-    });
-    if (!latest) return 0;
-    const seq = Number.parseInt(latest.voucherNo.slice(prefix.length), 10);
-    return Number.isFinite(seq) ? seq : 0;
-  }
-
-  private async nextVoucherNo(year: number, offset: number): Promise<string> {
-    const last = await this.lastVoucherSeq(year);
-    return generateVoucherNo(year, last + 1 + offset);
-  }
-
-  /**
-   * Username kept as text on the voucher. Finance operators are interchangeable
-   * and every account must be deletable, so the challan cannot rely on a live
-   * user row to say who issued or printed it.
-   */
-  private async actorName(actorId?: string): Promise<string | null> {
-    if (!actorId) return null;
-    const actor = await this.prisma.user.findUnique({
-      where: { id: actorId },
-      select: { username: true },
-    });
-    return actor?.username ?? null;
-  }
-
+  // POST /finance/vouchers/issue
   async issue(dto: IssueVoucherDto, actorId?: string): Promise<FeeVoucher> {
     const record = await this.loadRecord(dto.studentFeeRecordId);
     if (!record) throw new NotFoundException('Fee record not found');
@@ -247,6 +277,7 @@ export class VouchersService {
     throw new ConflictException('Could not allocate a unique challan number');
   }
 
+  // GET /finance/vouchers/:id/reissue-preview
   /**
    * What reissuing this challan right now would cost: outstanding amount, the
    * late fine accrued so far, and the new total. Mirrors `reissue` so the desk
@@ -297,6 +328,7 @@ export class VouchersService {
     };
   }
 
+  // POST /finance/vouchers/:id/reissue
   async reissue(id: string, dto: ReissueVoucherDto, actorId?: string) {
     const original = await this.prisma.feeVoucher.findUnique({
       where: { id },
@@ -436,6 +468,7 @@ export class VouchersService {
     throw new ConflictException('Could not allocate a unique challan number');
   }
 
+  // POST /finance/vouchers/:id/apply-fine
   async applyFine(id: string, dto: ApplyFineDto, actorId?: string) {
     const voucher = await this.prisma.feeVoucher.findUnique({
       where: { id },
@@ -513,6 +546,7 @@ export class VouchersService {
     });
   }
 
+  // PATCH /finance/vouchers/:id/cancel
   async cancel(id: string, actorId?: string) {
     const voucher = await this.prisma.feeVoucher.findUnique({ where: { id } });
     if (!voucher) throw new NotFoundException('Voucher not found');
@@ -536,87 +570,7 @@ export class VouchersService {
     });
   }
 
-  async findAll(query: QueryVouchersDto) {
-    // Keep the persisted statuses current even between sweeps so the EXPIRED
-    // filter never misses a challan whose window just closed.
-    await this.expireOverdueVouchers();
-
-    const page = Math.max(1, query.page ?? 1);
-    const limit = Math.min(100, Math.max(1, query.limit ?? 20));
-    const skip = (page - 1) * limit;
-
-    const where: Prisma.FeeVoucherWhereInput = {
-      ...(query.studentFeeRecordId && {
-        studentFeeRecordId: query.studentFeeRecordId,
-      }),
-      ...(query.studentId && {
-        studentFeeRecord: { studentId: query.studentId },
-      }),
-      ...(query.installmentId && { installmentId: query.installmentId }),
-      ...(query.status && { status: query.status }),
-    };
-
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.feeVoucher.findMany({
-        where,
-        skip,
-        take: limit,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          studentFeeRecord: {
-            select: {
-              id: true,
-              student: {
-                select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
-              },
-            },
-          },
-          installment: { select: { id: true, sequence: true } },
-        },
-      }),
-      this.prisma.feeVoucher.count({ where }),
-    ], { timeout: 20_000 });
-
-    // Expiry is derived on read as well: a challan nobody paid past its due
-    // date is EXPIRED even if a concurrent sweep has not persisted it yet, so
-    // the desk can reissue it with the late fine.
-    const today = await this.expiry.startOfToday();
-    const withStatus = data.map((v) => ({
-      ...v,
-      effectiveStatus: this.expiry.effectiveStatus(v, today),
-    }));
-
-    return {
-      data: withStatus,
-      meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
-    };
-  }
-
-  async findOne(id: string) {
-    await this.expireOverdueVouchers();
-
-    const voucher = await this.prisma.feeVoucher.findUnique({
-      where: { id },
-      include: {
-        studentFeeRecord: {
-          select: {
-            id: true,
-            student: {
-              select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
-            },
-          },
-        },
-        installment: { select: { id: true, sequence: true, amount: true } },
-        reissuedFrom: { select: { id: true, voucherNo: true } },
-      },
-    });
-    if (!voucher) throw new NotFoundException('Voucher not found');
-    return {
-      ...voucher,
-      effectiveStatus: this.expiry.effectiveStatus(voucher, await this.expiry.startOfToday()),
-    };
-  }
-
+  // GET /finance/vouchers/:id/print
   /** Marks the challan as printed and returns printable HTML. */
   async printHtml(id: string, actorId?: string): Promise<string> {
     const voucher = await this.prisma.feeVoucher.findUnique({ where: { id } });
@@ -637,37 +591,7 @@ export class VouchersService {
     return renderChallanHtml(voucher.snapshotJson as unknown as ChallanSnapshot, await this.institutionSettings());
   }
 
-  // ── Class-level challan control (finance portal) ──────────────────────────
-
-  /**
-   * A class = every academic record belonging to the batch's sections (and one
-   * section when one is chosen). Status and semester pointers are deliberately
-   * not filtered: whoever of this class still owes money must be able to be
-   * given a challan, whether the term is current or the amount is in arrears.
-   */
-  private async classRecordIds(scope: { batchId: string; sectionId?: string }) {
-    const batch = await this.prisma.batch.findUnique({
-      where: { id: scope.batchId },
-      select: { id: true, name: true, currentSemesterId: true },
-    });
-    if (!batch) throw new NotFoundException('Batch not found');
-
-    const academicRecords = await this.prisma.studentAcademicRecord.findMany({
-      where: {
-        section: { batchId: batch.id },
-        ...(scope.sectionId ? { sectionId: scope.sectionId } : {}),
-      },
-      select: { id: true },
-    });
-    if (academicRecords.length === 0) {
-      throw new BadRequestException(
-        `${batch.name} has no students in this class yet.`,
-      );
-    }
-
-    return { batch, recordIds: academicRecords.map((r) => r.id) };
-  }
-
+  // GET /finance/vouchers/classes
   /**
    * One row per batch + section: class size, what is still owed, and how many
    * challans are live or stopped.
@@ -803,6 +727,219 @@ export class VouchersService {
         };
       }),
     };
+  }
+
+  // POST /finance/vouchers/classes/issue
+  async issueClass(scope: ClassIssueDto, actorId?: string) {
+    const dueDate = new Date(scope.dueDate);
+    if (Number.isNaN(dueDate.getTime())) {
+      throw new BadRequestException('dueDate is invalid');
+    }
+
+    const { recordIds } = await this.classRecordIds(scope);
+    const records = await this.loadIssueRecords({
+      studentAcademicRecordId: { in: recordIds },
+    });
+    if (records.length === 0) {
+      return { issued: 0, students: 0, skipped: 0 };
+    }
+
+    const { units, liveCount } = await this.collectUnits(records);
+    if (units.length === 0) {
+      return { issued: 0, students: 0, skipped: liveCount };
+    }
+
+    const result = await this.issueUnits(
+      units,
+      dueDate,
+      {
+        entityId: scope.batchId,
+        action: 'issue_class',
+      },
+      actorId,
+    );
+    return { ...result, skipped: liveCount };
+  }
+
+  // POST /finance/vouchers/classes/block
+  /** Stop / reopen a class's challans. Due dates and status stay untouched. */
+  async setClassBlocked(dto: ClassBlockDto, actorId?: string) {
+    const feeRecordIds = await this.classFeeRecordIds(dto);
+
+    const res = await this.prisma.feeVoucher.updateMany({
+      where: {
+        studentFeeRecordId: { in: feeRecordIds },
+        status: VoucherStatus.ISSUED,
+      },
+      data: { blocked: dto.blocked },
+    });
+
+    await this.prisma.auditLog.create({
+      data: auditEntry({
+        entity: 'FeeVoucher',
+        entityId: dto.batchId,
+        action: dto.blocked ? 'stop_class' : 'reopen_class',
+        actorId,
+        afterJson: { blocked: dto.blocked, updated: res.count },
+      }),
+    });
+
+    return { updated: res.count, blocked: dto.blocked };
+  }
+
+  // GET /finance/vouchers/classes/print
+  async printClassHtml(scope: ClassScopeDto, actorId?: string) {
+    const feeRecordIds = await this.classFeeRecordIds(scope);
+    const vouchers = await this.prisma.feeVoucher.findMany({
+      where: {
+        studentFeeRecordId: { in: feeRecordIds },
+        status: VoucherStatus.ISSUED,
+        blocked: false,
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, snapshotJson: true },
+    });
+    return this.printMany(vouchers, actorId);
+  }
+
+  // GET /finance/vouchers/print-student
+  async printStudentHtml(studentId: string, actorId?: string) {
+    const student = await this.prisma.student.findUnique({
+      where: { id: studentId },
+      select: { id: true },
+    });
+    if (!student) throw new NotFoundException('Student not found');
+
+    const vouchers = await this.prisma.feeVoucher.findMany({
+      where: {
+        studentFeeRecord: { studentId },
+        status: VoucherStatus.ISSUED,
+        blocked: false,
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, snapshotJson: true },
+    });
+    return this.printMany(vouchers, actorId);
+  }
+
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
+  /**
+   * Issue challans for a specific set of fee records. Used when fees are
+   * assigned with the "generate vouchers now" option: every student's unpaid
+   * fee (or each unpaid installment) gets a live challan immediately.
+   */
+  async issueForRecords(recordIds: string[], dueDate: Date, actorId?: string) {
+    if (recordIds.length === 0) {
+      return { issued: 0, students: 0, skipped: 0 };
+    }
+    const records = await this.loadIssueRecords({ id: { in: recordIds } });
+    const { units, liveCount } = await this.collectUnits(records);
+    if (units.length === 0) {
+      return { issued: 0, students: 0, skipped: liveCount };
+    }
+
+    const result = await this.issueUnits(
+      units,
+      dueDate,
+      { entityId: recordIds[0], action: 'issue_on_assignment' },
+      actorId,
+    );
+    return { ...result, skipped: liveCount };
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
+  private async institutionSettings(): Promise<ChallanInstitutionSettings> {
+    return await loadInstitutionConfig(this.prisma) as ChallanInstitutionSettings;
+  }
+
+  /** Delegates to the shared lazy-expiry helper (also used by student fees). */
+  expireOverdueVouchers(): Promise<number> {
+    return this.expiry.expireOverdueVouchers();
+  }
+
+  private isUnique(e: unknown): boolean {
+    return (
+      e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002'
+    );
+  }
+
+  private loadRecord(id: string): Promise<RecordWithDetails | null> {
+    return this.prisma.studentFeeRecord.findUnique({
+      where: { id },
+      include: RECORD_INCLUDE,
+    });
+  }
+
+  /**
+   * Sequence allocation must follow the highest number already issued, not the
+   * row count: numbers are never reused after deletions, and earlier retries
+   * can leave gaps. Counting makes new batches collide with live challans.
+   */
+  private async lastVoucherSeq(year: number): Promise<number> {
+    const prefix = `LAW-${year}-`;
+    const latest = await this.prisma.feeVoucher.findFirst({
+      where: { voucherNo: { startsWith: prefix } },
+      orderBy: { voucherNo: 'desc' },
+      select: { voucherNo: true },
+    });
+    if (!latest) return 0;
+    const seq = Number.parseInt(latest.voucherNo.slice(prefix.length), 10);
+    return Number.isFinite(seq) ? seq : 0;
+  }
+
+  private async nextVoucherNo(year: number, offset: number): Promise<string> {
+    const last = await this.lastVoucherSeq(year);
+    return generateVoucherNo(year, last + 1 + offset);
+  }
+
+  /**
+   * Username kept as text on the voucher. Finance operators are interchangeable
+   * and every account must be deletable, so the challan cannot rely on a live
+   * user row to say who issued or printed it.
+   */
+  private async actorName(actorId?: string): Promise<string | null> {
+    if (!actorId) return null;
+    const actor = await this.prisma.user.findUnique({
+      where: { id: actorId },
+      select: { username: true },
+    });
+    return actor?.username ?? null;
+  }
+
+  // Class-level challan control (finance portal)
+  /**
+   * A class = every academic record belonging to the batch's sections (and one
+   * section when one is chosen). Status and semester pointers are deliberately
+   * not filtered: whoever of this class still owes money must be able to be
+   * given a challan, whether the term is current or the amount is in arrears.
+   */
+  private async classRecordIds(scope: { batchId: string; sectionId?: string }) {
+    const batch = await this.prisma.batch.findUnique({
+      where: { id: scope.batchId },
+      select: { id: true, name: true, currentSemesterId: true },
+    });
+    if (!batch) throw new NotFoundException('Batch not found');
+
+    const academicRecords = await this.prisma.studentAcademicRecord.findMany({
+      where: {
+        section: { batchId: batch.id },
+        ...(scope.sectionId ? { sectionId: scope.sectionId } : {}),
+      },
+      select: { id: true },
+    });
+    if (academicRecords.length === 0) {
+      throw new BadRequestException(
+        `${batch.name} has no students in this class yet.`,
+      );
+    }
+
+    return { batch, recordIds: academicRecords.map((r) => r.id) };
   }
 
   /**
@@ -975,61 +1112,6 @@ export class VouchersService {
     return { issued: units.length, students };
   }
 
-  async issueClass(scope: ClassIssueDto, actorId?: string) {
-    const dueDate = new Date(scope.dueDate);
-    if (Number.isNaN(dueDate.getTime())) {
-      throw new BadRequestException('dueDate is invalid');
-    }
-
-    const { recordIds } = await this.classRecordIds(scope);
-    const records = await this.loadIssueRecords({
-      studentAcademicRecordId: { in: recordIds },
-    });
-    if (records.length === 0) {
-      return { issued: 0, students: 0, skipped: 0 };
-    }
-
-    const { units, liveCount } = await this.collectUnits(records);
-    if (units.length === 0) {
-      return { issued: 0, students: 0, skipped: liveCount };
-    }
-
-    const result = await this.issueUnits(
-      units,
-      dueDate,
-      {
-        entityId: scope.batchId,
-        action: 'issue_class',
-      },
-      actorId,
-    );
-    return { ...result, skipped: liveCount };
-  }
-
-  /**
-   * Issue challans for a specific set of fee records. Used when fees are
-   * assigned with the "generate vouchers now" option: every student's unpaid
-   * fee (or each unpaid installment) gets a live challan immediately.
-   */
-  async issueForRecords(recordIds: string[], dueDate: Date, actorId?: string) {
-    if (recordIds.length === 0) {
-      return { issued: 0, students: 0, skipped: 0 };
-    }
-    const records = await this.loadIssueRecords({ id: { in: recordIds } });
-    const { units, liveCount } = await this.collectUnits(records);
-    if (units.length === 0) {
-      return { issued: 0, students: 0, skipped: liveCount };
-    }
-
-    const result = await this.issueUnits(
-      units,
-      dueDate,
-      { entityId: recordIds[0], action: 'issue_on_assignment' },
-      actorId,
-    );
-    return { ...result, skipped: liveCount };
-  }
-
   /** The fee records of a class — what a challan actually points at. */
   private async classFeeRecordIds(scope: {
     batchId: string;
@@ -1041,31 +1123,6 @@ export class VouchersService {
       select: { id: true },
     });
     return fees.map((f) => f.id);
-  }
-
-  /** Stop / reopen a class's challans. Due dates and status stay untouched. */
-  async setClassBlocked(dto: ClassBlockDto, actorId?: string) {
-    const feeRecordIds = await this.classFeeRecordIds(dto);
-
-    const res = await this.prisma.feeVoucher.updateMany({
-      where: {
-        studentFeeRecordId: { in: feeRecordIds },
-        status: VoucherStatus.ISSUED,
-      },
-      data: { blocked: dto.blocked },
-    });
-
-    await this.prisma.auditLog.create({
-      data: auditEntry({
-        entity: 'FeeVoucher',
-        entityId: dto.batchId,
-        action: dto.blocked ? 'stop_class' : 'reopen_class',
-        actorId,
-        afterJson: { blocked: dto.blocked, updated: res.count },
-      }),
-    });
-
-    return { updated: res.count, blocked: dto.blocked };
   }
 
   /**
@@ -1086,38 +1143,5 @@ export class VouchersService {
       `Fee Challans (${vouchers.length})`,
       await this.institutionSettings(),
     );
-  }
-
-  async printClassHtml(scope: ClassScopeDto, actorId?: string) {
-    const feeRecordIds = await this.classFeeRecordIds(scope);
-    const vouchers = await this.prisma.feeVoucher.findMany({
-      where: {
-        studentFeeRecordId: { in: feeRecordIds },
-        status: VoucherStatus.ISSUED,
-        blocked: false,
-      },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, snapshotJson: true },
-    });
-    return this.printMany(vouchers, actorId);
-  }
-
-  async printStudentHtml(studentId: string, actorId?: string) {
-    const student = await this.prisma.student.findUnique({
-      where: { id: studentId },
-      select: { id: true },
-    });
-    if (!student) throw new NotFoundException('Student not found');
-
-    const vouchers = await this.prisma.feeVoucher.findMany({
-      where: {
-        studentFeeRecord: { studentId },
-        status: VoucherStatus.ISSUED,
-        blocked: false,
-      },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, snapshotJson: true },
-    });
-    return this.printMany(vouchers, actorId);
   }
 }

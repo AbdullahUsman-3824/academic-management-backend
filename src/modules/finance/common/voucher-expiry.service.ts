@@ -17,6 +17,10 @@ export class VoucherExpiryService {
 
   constructor(private readonly prisma: PrismaService) {}
 
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
   // dueDate is date-only (@db.Date, read back at UTC midnight), so anchor
   // today's calendar date at UTC midnight to compare dates exactly in any
   // server timezone: due today is payable, due yesterday is expired.

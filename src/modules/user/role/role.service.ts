@@ -12,9 +12,18 @@ import { ROLES } from '../../../common/constants/roles';
 export class RoleService {
   constructor(private readonly prisma: PrismaService) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // GET /roles
   async findAll(): Promise<Role[]> {
     return this.prisma.role.findMany({ orderBy: { name: 'asc' } });
   }
+
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
 
   async findById(id: string): Promise<Role> {
     const role = await this.prisma.role.findUnique({ where: { id } });

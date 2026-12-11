@@ -24,6 +24,7 @@ import { StudentFeesService } from './student-fees.service';
 export class StudentFeesController {
   constructor(private readonly service: StudentFeesService) {}
 
+  // Get My Fee Status
   @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('fee-status')
   async feeStatus(@CurrentUser() user: SafeUser) {
@@ -31,6 +32,7 @@ export class StudentFeesController {
     return { success: true, data };
   }
 
+  // Get My Active Voucher
   @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('active-voucher')
   async activeVoucher(@CurrentUser() user: SafeUser) {
@@ -38,6 +40,7 @@ export class StudentFeesController {
     return { success: true, data };
   }
 
+  // Get My Fee History
   @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('fee-history')
   async feeHistory(@CurrentUser() user: SafeUser) {
@@ -45,6 +48,7 @@ export class StudentFeesController {
     return { success: true, data };
   }
 
+  // Get My Vouchers
   @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('vouchers')
   async vouchers(@CurrentUser() user: SafeUser) {
@@ -52,6 +56,7 @@ export class StudentFeesController {
     return { success: true, data };
   }
 
+  // Get My Voucher By ID
   @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('vouchers/:id')
   async voucher(
@@ -62,6 +67,7 @@ export class StudentFeesController {
     return { success: true, data };
   }
 
+  // Print My Voucher
   @RequirePermissions(PERMISSIONS.STUDENT_SELF_READ)
   @Get('vouchers/:id/print')
   async print(

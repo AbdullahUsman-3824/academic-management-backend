@@ -71,6 +71,17 @@ export class CoursesController {
     };
   }
 
+  // Delete Course
+  @Delete(':id')
+  @RequirePermissions(PERMISSIONS.COURSE_DELETE)
+  async remove(@Param('id', ParseUUIDPipe) id: string) {
+    await this.coursesService.remove(id);
+    return {
+      success: true,
+      message: 'Course deleted successfully',
+    };
+  }
+
   // Update Course Status
   @Patch(':id/status')
   @RequirePermissions(PERMISSIONS.COURSE_UPDATE)
@@ -83,17 +94,6 @@ export class CoursesController {
       success: true,
       message: 'Course status updated successfully',
       data,
-    };
-  }
-
-  // Delete Course
-  @Delete(':id')
-  @RequirePermissions(PERMISSIONS.COURSE_DELETE)
-  async remove(@Param('id', ParseUUIDPipe) id: string) {
-    await this.coursesService.remove(id);
-    return {
-      success: true,
-      message: 'Course deleted successfully',
     };
   }
 }

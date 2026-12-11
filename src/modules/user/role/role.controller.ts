@@ -7,8 +7,7 @@ import { PERMISSIONS } from '../../../common/constants/permissions';
 export class RoleController {
   constructor(private readonly roleService: RoleService) {}
 
-  // List roles (admin only) — used by the user-management UI to resolve the
-  // Finance role id without hardcoding it on the frontend.
+  // Get All Roles
   @RequirePermissions(PERMISSIONS.USER_READ)
   @Get()
   findAll() {

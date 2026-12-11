@@ -38,18 +38,6 @@ export class AllocationsController {
     };
   }
 
-  // Bulk Create Allocations
-  @Post('bulk')
-  @RequirePermissions(PERMISSIONS.COURSE_ALLOCATION_CREATE)
-  async bulkCreate(@Body() dto: BulkAllocationDto) {
-    const data = await this.allocationsService.bulkCreate(dto);
-    return {
-      success: true,
-      message: 'Bulk allocations processed',
-      data,
-    };
-  }
-
   // Get All Allocations
   @Get()
   @RequirePermissions(PERMISSIONS.COURSE_ALLOCATION_READ)
@@ -62,13 +50,6 @@ export class AllocationsController {
     };
   }
 
-  // Get Current Session Groups
-  @Get('groups/current')
-  @RequirePermissions(PERMISSIONS.COURSE_ALLOCATION_READ)
-  getCurrentSessionGroups() {
-    return this.allocationsService.getCurrentSessionGroups();
-  }
-
   // Get Faculty Options
   @Get('faculty-options')
   @RequirePermissions(PERMISSIONS.COURSE_ALLOCATION_READ)
@@ -78,20 +59,6 @@ export class AllocationsController {
       success: true,
       data,
     };
-  }
-
-  // Get Current Section Allocations
-  @Get('current/:sectionId')
-  @RequirePermissions(PERMISSIONS.COURSE_ALLOCATION_READ)
-  getCurrent(@Param('sectionId', ParseUUIDPipe) sectionId: string) {
-    return this.allocationsService.getCurrentSectionAllocations(sectionId);
-  }
-
-  // Get Section Allocation History
-  @Get('history/:sectionId')
-  @RequirePermissions(PERMISSIONS.COURSE_ALLOCATION_READ)
-  getHistory(@Param('sectionId', ParseUUIDPipe) sectionId: string) {
-    return this.allocationsService.getSectionAllocationHistory(sectionId);
   }
 
   // Get Allocation By ID
@@ -126,5 +93,38 @@ export class AllocationsController {
       success: true,
       message: result.message,
     };
+  }
+
+  // Bulk Create Allocations
+  @Post('bulk')
+  @RequirePermissions(PERMISSIONS.COURSE_ALLOCATION_CREATE)
+  async bulkCreate(@Body() dto: BulkAllocationDto) {
+    const data = await this.allocationsService.bulkCreate(dto);
+    return {
+      success: true,
+      message: 'Bulk allocations processed',
+      data,
+    };
+  }
+
+  // Get Current Session Groups
+  @Get('groups/current')
+  @RequirePermissions(PERMISSIONS.COURSE_ALLOCATION_READ)
+  getCurrentSessionGroups() {
+    return this.allocationsService.getCurrentSessionGroups();
+  }
+
+  // Get Current Section Allocations
+  @Get('current/:sectionId')
+  @RequirePermissions(PERMISSIONS.COURSE_ALLOCATION_READ)
+  getCurrent(@Param('sectionId', ParseUUIDPipe) sectionId: string) {
+    return this.allocationsService.getCurrentSectionAllocations(sectionId);
+  }
+
+  // Get Section Allocation History
+  @Get('history/:sectionId')
+  @RequirePermissions(PERMISSIONS.COURSE_ALLOCATION_READ)
+  getHistory(@Param('sectionId', ParseUUIDPipe) sectionId: string) {
+    return this.allocationsService.getSectionAllocationHistory(sectionId);
   }
 }

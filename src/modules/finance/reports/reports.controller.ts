@@ -15,6 +15,7 @@ import { CollectionSummaryDto } from './dto/collection-summary.dto';
 export class ReportsController {
   constructor(private readonly service: ReportsService) {}
 
+  // Get Finance Dashboard
   @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
   @Get('dashboard')
   async dashboard() {
@@ -22,6 +23,7 @@ export class ReportsController {
     return { success: true, data };
   }
 
+  // Get Collection Summary
   @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
   @Get('collection-summary')
   async collectionSummary(@Query() query: CollectionSummaryDto) {
@@ -29,6 +31,7 @@ export class ReportsController {
     return { success: true, data };
   }
 
+  // Get Dues Aging Report
   @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
   @Get('dues-aging')
   async duesAging() {
@@ -36,6 +39,7 @@ export class ReportsController {
     return { success: true, data };
   }
 
+  // Get Fee Defaulters
   @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
   @Get('defaulters')
   async defaulters() {
@@ -43,6 +47,7 @@ export class ReportsController {
     return { success: true, data };
   }
 
+  // Get Collection By Batch
   @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
   @Get('by-batch')
   async byBatch() {

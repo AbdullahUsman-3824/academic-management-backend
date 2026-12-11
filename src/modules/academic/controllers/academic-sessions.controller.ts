@@ -40,7 +40,7 @@ export class AcademicSessionController {
     return this.sessionService.listForSelect({ academicYearId, status });
   }
 
-  // Get the ACTIVE Academic Session (operational context for other modules)
+  // Get Active Academic Session
   @Get('active')
   @RequirePermissions(PERMISSIONS.ACADEMIC_SESSION_READ)
   findActiveSession() {

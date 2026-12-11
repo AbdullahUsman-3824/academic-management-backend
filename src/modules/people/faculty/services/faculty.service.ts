@@ -57,6 +57,11 @@ export class FacultyService {
     private readonly systemSettings: SystemSettingsService,
   ) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // POST /faculty
   async create(dto: CreateFacultyDto): Promise<FacultyDetail> {
     const facultyRole = await this.roleService.findByName(ROLES.FACULTY);
     const [defaultPassword, changePassword] = await Promise.all([
@@ -141,6 +146,7 @@ export class FacultyService {
     });
   }
 
+  // GET /faculty
   async findAll(query: QueryFacultyDto): Promise<PaginatedFaculty> {
     const { page = 1, limit = 20, search, status, designation } = query;
     const skip = (page - 1) * limit;
@@ -203,31 +209,7 @@ export class FacultyService {
     };
   }
 
-  async previewUsername(
-    firstName: string,
-    lastName?: string,
-    customUsername?: string,
-  ) {
-    const base =
-      normalizeUsernamePart(customUsername ?? '') ||
-      facultyUsernameBase(firstName, lastName);
-    return { username: await this.availableUsername(base, this.prisma) };
-  }
-
-  private async availableUsername(base: string, client: any): Promise<string> {
-    const existing = await client.user.findMany({
-      where: { username: { startsWith: base } },
-      select: { username: true },
-    });
-    const used = new Set<string>(
-      existing.map((user: { username: string }) => user.username),
-    );
-    if (!used.has(base)) return base;
-    let suffix = 2;
-    while (used.has(`${base}.${suffix}`)) suffix += 1;
-    return `${base}.${suffix}`;
-  }
-
+  // GET /faculty/:id
   async findOne(id: string): Promise<FacultyDetail> {
     const faculty = await this.prisma.faculty.findUnique({
       where: { id },
@@ -248,26 +230,7 @@ export class FacultyService {
     return faculty;
   }
 
-  async findByUserId(userId: string): Promise<FacultyDetail> {
-    const faculty = await this.prisma.faculty.findUnique({
-      where: { userId },
-      include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-          },
-        },
-      },
-    });
-
-    if (!faculty) {
-      throw new NotFoundException('Faculty profile not found');
-    }
-
-    return faculty;
-  }
-
+  // PATCH /faculty/:id
   async update(id: string, dto: UpdateFacultyDto): Promise<FacultyDetail> {
     const faculty = await this.findOne(id);
 
@@ -303,20 +266,7 @@ export class FacultyService {
     return this.findOne(id);
   }
 
-  async updateStatus(
-    id: string,
-    dto: UpdateFacultyStatusDto,
-  ): Promise<FacultyDetail> {
-    await this.findOne(id);
-
-    await this.prisma.faculty.update({
-      where: { id },
-      data: { status: dto.status },
-    });
-
-    return this.findOne(id);
-  }
-
+  // DELETE /faculty/:id
   async remove(id: string): Promise<{ message: string; id: string }> {
     await this.findOne(id);
 
@@ -343,6 +293,59 @@ export class FacultyService {
     };
   }
 
+  // GET /faculty/username-preview
+  async previewUsername(
+    firstName: string,
+    lastName?: string,
+    customUsername?: string,
+  ) {
+    const base =
+      normalizeUsernamePart(customUsername ?? '') ||
+      facultyUsernameBase(firstName, lastName);
+    return { username: await this.availableUsername(base, this.prisma) };
+  }
+
+  // GET /faculty/me
+  // GET /faculty/me/teaching-load
+  // GET /faculty/me/allocations/:allocationId
+  // GET /faculty/me/allocations/:allocationId/students
+  async findByUserId(userId: string): Promise<FacultyDetail> {
+    const faculty = await this.prisma.faculty.findUnique({
+      where: { userId },
+      include: {
+        user: {
+          select: {
+            id: true,
+            username: true,
+          },
+        },
+      },
+    });
+
+    if (!faculty) {
+      throw new NotFoundException('Faculty profile not found');
+    }
+
+    return faculty;
+  }
+
+  // PATCH /faculty/:id/status
+  async updateStatus(
+    id: string,
+    dto: UpdateFacultyStatusDto,
+  ): Promise<FacultyDetail> {
+    await this.findOne(id);
+
+    await this.prisma.faculty.update({
+      where: { id },
+      data: { status: dto.status },
+    });
+
+    return this.findOne(id);
+  }
+
+  // GET /faculty/me/teaching-load
+  // GET /faculty/:id/teaching-load
   async getTeachingLoad(
     id: string,
     academicSessionId?: string,
@@ -384,6 +387,7 @@ export class FacultyService {
     };
   }
 
+  // GET /faculty/me/allocations/:allocationId
   async getAllocationDetails(facultyId: string, allocationId: string) {
     const allocation = await this.prisma.courseAllocation.findUnique({
       where: { id: allocationId },
@@ -431,6 +435,7 @@ export class FacultyService {
     };
   }
 
+  // GET /faculty/me/allocations/:allocationId/students
   async getAllocationStudents(facultyId: string, allocationId: string) {
     const allocation = await this.prisma.courseAllocation.findUnique({
       where: { id: allocationId },
@@ -483,5 +488,23 @@ export class FacultyService {
       status: enrollment.status,
       student: enrollment.studentAcademicRecord.student,
     }));
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
+  private async availableUsername(base: string, client: any): Promise<string> {
+    const existing = await client.user.findMany({
+      where: { username: { startsWith: base } },
+      select: { username: true },
+    });
+    const used = new Set<string>(
+      existing.map((user: { username: string }) => user.username),
+    );
+    if (!used.has(base)) return base;
+    let suffix = 2;
+    while (used.has(`${base}.${suffix}`)) suffix += 1;
+    return `${base}.${suffix}`;
   }
 }

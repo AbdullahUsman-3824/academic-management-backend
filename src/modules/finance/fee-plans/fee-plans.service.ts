@@ -44,65 +44,11 @@ function slugify(input: string): string {
 export class FeePlansService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /**
-   * The batch's current structure: the one active/draft plan, else the newest
-   * version (archived plans are historical and never edited).
-   */
-  private async loadStructure(batchId: string): Promise<PlanRow | null> {
-    const current = await this.prisma.batchFeePlan.findFirst({
-      where: {
-        batchId,
-        status: { in: [FeePlanStatus.ACTIVE, FeePlanStatus.DRAFT] },
-      },
-      orderBy: { version: 'desc' },
-      include: STRUCTURE_INCLUDE,
-    });
-    if (current) return current;
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
 
-    return this.prisma.batchFeePlan.findFirst({
-      where: { batchId },
-      orderBy: { version: 'desc' },
-      include: STRUCTURE_INCLUDE,
-    });
-  }
-
-  private shape(plan: PlanRow) {
-    const components = plan.components.map((c) => ({
-      id: c.id,
-      code: c.code,
-      name: c.name,
-      type: c.type,
-      amount: c.amount.toString(),
-      displayOrder: c.displayOrder,
-    }));
-    const plain: FeeComponent[] = components.map((c) => ({
-      code: c.code,
-      name: c.name,
-      type: c.type,
-      amount: Number(c.amount),
-    }));
-
-    return {
-      id: plan.id,
-      batchId: plan.batchId,
-      name: plan.name,
-      version: plan.version,
-      currency: plan.currency,
-      status: plan.status,
-      graceDays: plan.graceDays,
-      dailyFineAmount: plan.dailyFineAmount.toString(),
-      fineCap: plan.fineCap?.toString() ?? null,
-      installmentCount: plan.installmentCount,
-      components,
-      recurringTotal: paisaToAmount(recurringPaisa(plain)),
-      firstSemesterTotal: paisaToAmount(componentsTotalPaisa(plain)),
-      challanRows: challanRows(plain),
-      batch: plan.batch,
-      feeRecords: plan._count.feeRecords,
-      updatedAt: plan.updatedAt,
-    };
-  }
-
+  // GET /finance/fee-plans
   async listStructures() {
     const plans = await this.prisma.batchFeePlan.findMany({
       include: STRUCTURE_INCLUDE,
@@ -118,6 +64,7 @@ export class FeePlansService {
       .map((p) => this.shape(p));
   }
 
+  // GET /finance/fee-plans/batch/:batchId
   /** The batch's structure (or null when nothing is configured yet). */
   async getByBatch(batchId: string) {
     const batch = await this.prisma.batch.findUnique({
@@ -130,47 +77,7 @@ export class FeePlansService {
     return { batch, structure: plan ? this.shape(plan) : null };
   }
 
-  /**
-   * Financial + structural validation of the payload: every component needs a
-   * name and a positive amount, and codes must be unique inside the plan.
-   */
-  private prepareComponents(dto: UpsertFeeStructureDto) {
-    const components = normalizeComponents(dto.components);
-    if (components.length === 0) {
-      throw new BadRequestException(
-        'Add at least one fee component to the structure.',
-      );
-    }
-
-    const used = new Set<string>();
-    const rows = components.map((c, index) => {
-      if (normalizeAmount(c.amount) <= 0) {
-        throw new BadRequestException(
-          `Component "${c.name}" needs an amount greater than 0.`,
-        );
-      }
-      const base = slugify(c.code || c.name) || `component_${index + 1}`;
-      let code = base;
-      let suffix = 2;
-      while (used.has(code)) {
-        code = `${base.slice(0, CODE_MAX - 4)}_${suffix++}`;
-      }
-      used.add(code);
-      return {
-        code,
-        name: c.name,
-        type:
-          c.type === FeeComponentType.ONE_TIME
-            ? FeeComponentType.ONE_TIME
-            : FeeComponentType.RECURRING,
-        amount: normalizeAmount(c.amount),
-        displayOrder: index + 1,
-      };
-    });
-
-    return rows;
-  }
-
+  // PUT /finance/fee-plans/batch/:batchId
   async upsert(batchId: string, dto: UpsertFeeStructureDto, actorId?: string) {
     const batch = await this.prisma.batch.findUnique({
       where: { id: batchId },
@@ -268,6 +175,110 @@ export class FeePlansService {
       },
       { timeout: 30_000 },
     );
+  }
+
+  // ==========================================
+  // PRIVATE HELPER METHODS
+  // ==========================================
+
+  /**
+   * The batch's current structure: the one active/draft plan, else the newest
+   * version (archived plans are historical and never edited).
+   */
+  private async loadStructure(batchId: string): Promise<PlanRow | null> {
+    const current = await this.prisma.batchFeePlan.findFirst({
+      where: {
+        batchId,
+        status: { in: [FeePlanStatus.ACTIVE, FeePlanStatus.DRAFT] },
+      },
+      orderBy: { version: 'desc' },
+      include: STRUCTURE_INCLUDE,
+    });
+    if (current) return current;
+
+    return this.prisma.batchFeePlan.findFirst({
+      where: { batchId },
+      orderBy: { version: 'desc' },
+      include: STRUCTURE_INCLUDE,
+    });
+  }
+
+  private shape(plan: PlanRow) {
+    const components = plan.components.map((c) => ({
+      id: c.id,
+      code: c.code,
+      name: c.name,
+      type: c.type,
+      amount: c.amount.toString(),
+      displayOrder: c.displayOrder,
+    }));
+    const plain: FeeComponent[] = components.map((c) => ({
+      code: c.code,
+      name: c.name,
+      type: c.type,
+      amount: Number(c.amount),
+    }));
+
+    return {
+      id: plan.id,
+      batchId: plan.batchId,
+      name: plan.name,
+      version: plan.version,
+      currency: plan.currency,
+      status: plan.status,
+      graceDays: plan.graceDays,
+      dailyFineAmount: plan.dailyFineAmount.toString(),
+      fineCap: plan.fineCap?.toString() ?? null,
+      installmentCount: plan.installmentCount,
+      components,
+      recurringTotal: paisaToAmount(recurringPaisa(plain)),
+      firstSemesterTotal: paisaToAmount(componentsTotalPaisa(plain)),
+      challanRows: challanRows(plain),
+      batch: plan.batch,
+      feeRecords: plan._count.feeRecords,
+      updatedAt: plan.updatedAt,
+    };
+  }
+
+  /**
+   * Financial + structural validation of the payload: every component needs a
+   * name and a positive amount, and codes must be unique inside the plan.
+   */
+  private prepareComponents(dto: UpsertFeeStructureDto) {
+    const components = normalizeComponents(dto.components);
+    if (components.length === 0) {
+      throw new BadRequestException(
+        'Add at least one fee component to the structure.',
+      );
+    }
+
+    const used = new Set<string>();
+    const rows = components.map((c, index) => {
+      if (normalizeAmount(c.amount) <= 0) {
+        throw new BadRequestException(
+          `Component "${c.name}" needs an amount greater than 0.`,
+        );
+      }
+      const base = slugify(c.code || c.name) || `component_${index + 1}`;
+      let code = base;
+      let suffix = 2;
+      while (used.has(code)) {
+        code = `${base.slice(0, CODE_MAX - 4)}_${suffix++}`;
+      }
+      used.add(code);
+      return {
+        code,
+        name: c.name,
+        type:
+          c.type === FeeComponentType.ONE_TIME
+            ? FeeComponentType.ONE_TIME
+            : FeeComponentType.RECURRING,
+        amount: normalizeAmount(c.amount),
+        displayOrder: index + 1,
+      };
+    });
+
+    return rows;
   }
 }
 

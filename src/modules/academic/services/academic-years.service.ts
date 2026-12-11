@@ -20,6 +20,93 @@ type TxClient = Prisma.TransactionClient;
 export class AcademicYearsService {
   constructor(private prisma: PrismaService) {}
 
+  // ==========================================
+  // CONTROLLER METHODS
+  // ==========================================
+
+  // GET /academics/years
+  async findAll(status?: AcademicYearStatus) {
+    if (status && !Object.values(AcademicYearStatus).includes(status)) {
+      throw new BadRequestException(
+        `Invalid status "${status}". Allowed values: ${Object.values(AcademicYearStatus).join(', ')}`,
+      );
+    }
+
+    return this.prisma.academicYear.findMany({
+      where: {
+        ...(status && { status }),
+      },
+      orderBy: {
+        startDate: 'desc',
+      },
+    });
+  }
+
+  // GET /academics/years/:id
+  async findOne(id: string) {
+    const year = await this.prisma.academicYear.findUnique({
+      where: { id },
+      include: {
+        academicSessions: {
+          orderBy: {
+            startDate: 'asc',
+          },
+        },
+      },
+    });
+
+    if (!year) {
+      throw new NotFoundException(`Academic Year with ID "${id}" not found`);
+    }
+
+    return year;
+  }
+
+  // PATCH /academics/years/:id
+  async update(id: string, dto: UpdateAcademicYearDto) {
+    const year = await this.findOne(id);
+
+    const isActive = year.status === AcademicYearStatus.ACTIVE;
+    const isCompleted = year.status === AcademicYearStatus.COMPLETED;
+
+    if (isCompleted) {
+      throw new BadRequestException('Cannot edit a completed academic year');
+    }
+
+    // Once active, dates cannot be changed
+    if (
+      isActive &&
+      (dto.startDate !== undefined || dto.endDate !== undefined)
+    ) {
+      throw new BadRequestException(
+        'Cannot change dates of an active academic year. Only name can be updated.',
+      );
+    }
+
+    const data: Prisma.AcademicYearUpdateInput = {
+      ...(dto.name !== undefined && { name: dto.name }),
+      ...(dto.startDate !== undefined && {
+        startDate: new Date(dto.startDate),
+      }),
+      ...(dto.endDate !== undefined && { endDate: new Date(dto.endDate) }),
+    };
+
+    const updated = await this.prisma.academicYear.update({
+      where: { id },
+      data,
+      include: {
+        academicSessions: {
+          orderBy: { startDate: 'asc' },
+        },
+      },
+    });
+    return updated;
+  }
+
+  // ==========================================
+  // CROSS-MODULE METHODS
+  // ==========================================
+
   async create(
     data: CreateAcademicYearDto,
     tx?: TxClient,
@@ -60,82 +147,6 @@ export class AcademicYearsService {
       ...academicYear,
       status: academicYear.status,
     };
-  }
-
-  async findAll(status?: AcademicYearStatus) {
-    if (status && !Object.values(AcademicYearStatus).includes(status)) {
-      throw new BadRequestException(
-        `Invalid status "${status}". Allowed values: ${Object.values(AcademicYearStatus).join(', ')}`,
-      );
-    }
-
-    return this.prisma.academicYear.findMany({
-      where: {
-        ...(status && { status }),
-      },
-      orderBy: {
-        startDate: 'desc',
-      },
-    });
-  }
-
-  async findOne(id: string) {
-    const year = await this.prisma.academicYear.findUnique({
-      where: { id },
-      include: {
-        academicSessions: {
-          orderBy: {
-            startDate: 'asc',
-          },
-        },
-      },
-    });
-
-    if (!year) {
-      throw new NotFoundException(`Academic Year with ID "${id}" not found`);
-    }
-
-    return year;
-  }
-
-  async update(id: string, dto: UpdateAcademicYearDto) {
-    const year = await this.findOne(id);
-
-    const isActive = year.status === AcademicYearStatus.ACTIVE;
-    const isCompleted = year.status === AcademicYearStatus.COMPLETED;
-
-    if (isCompleted) {
-      throw new BadRequestException('Cannot edit a completed academic year');
-    }
-
-    // Once active, dates cannot be changed
-    if (
-      isActive &&
-      (dto.startDate !== undefined || dto.endDate !== undefined)
-    ) {
-      throw new BadRequestException(
-        'Cannot change dates of an active academic year. Only name can be updated.',
-      );
-    }
-
-    const data: Prisma.AcademicYearUpdateInput = {
-      ...(dto.name !== undefined && { name: dto.name }),
-      ...(dto.startDate !== undefined && {
-        startDate: new Date(dto.startDate),
-      }),
-      ...(dto.endDate !== undefined && { endDate: new Date(dto.endDate) }),
-    };
-
-    const updated = await this.prisma.academicYear.update({
-      where: { id },
-      data,
-      include: {
-        academicSessions: {
-          orderBy: { startDate: 'asc' },
-        },
-      },
-    });
-    return updated;
   }
 
   async remove(id: string) {

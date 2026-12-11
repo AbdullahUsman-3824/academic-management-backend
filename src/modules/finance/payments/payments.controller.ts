@@ -25,7 +25,7 @@ import { PaymentActionDto } from './dto/payment-action.dto';
 export class PaymentsController {
   constructor(private readonly service: PaymentsService) {}
 
-  // Record a payment (finance)
+  // Record Payment
   @RequirePermissions(PERMISSIONS.FEE_PAYMENT_CREATE)
   @Post()
   @HttpCode(HttpStatus.CREATED)
@@ -34,7 +34,7 @@ export class PaymentsController {
     return { success: true, message: 'Payment recorded', data };
   }
 
-  // List payments (finance, admin)
+  // Get All Payments
   @RequirePermissions(PERMISSIONS.FEE_PAYMENT_READ)
   @Get()
   async findAll(@Query() query: QueryPaymentsDto) {
@@ -42,7 +42,7 @@ export class PaymentsController {
     return { success: true, data: result.data, meta: result.meta };
   }
 
-  // Get one payment (finance, admin)
+  // Get Payment By ID
   @RequirePermissions(PERMISSIONS.FEE_PAYMENT_READ)
   @Get(':id')
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
@@ -50,7 +50,7 @@ export class PaymentsController {
     return { success: true, data };
   }
 
-  // Verify a pending payment (finance)
+  // Verify Payment
   @RequirePermissions(PERMISSIONS.FEE_PAYMENT_VERIFY)
   @Post(':id/verify')
   async verify(
@@ -61,7 +61,7 @@ export class PaymentsController {
     return { success: true, message: 'Payment verified', data };
   }
 
-  // Reject a pending payment (finance)
+  // Reject Payment
   @RequirePermissions(PERMISSIONS.FEE_PAYMENT_VERIFY)
   @Post(':id/reject')
   async reject(
@@ -73,7 +73,7 @@ export class PaymentsController {
     return { success: true, message: 'Payment rejected', data };
   }
 
-  // Reverse a verified payment (admin only)
+  // Reverse Payment
   @RequirePermissions(PERMISSIONS.FEE_PAYMENT_REVERSE)
   @Post(':id/reverse')
   async reverse(

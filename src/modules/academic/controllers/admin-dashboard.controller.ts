@@ -7,6 +7,7 @@ import { AdminDashboardService } from '../services/admin-dashboard.service';
 export class AdminDashboardController {
   constructor(private readonly dashboard: AdminDashboardService) {}
 
+  // Get Admin Dashboard
   @Get('admin')
   @RequirePermissions(
     PERMISSIONS.STUDENT_READ,

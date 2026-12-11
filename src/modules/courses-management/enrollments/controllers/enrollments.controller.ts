@@ -36,14 +36,6 @@ export class CourseEnrollmentsController {
     return { success: true, data };
   }
 
-  // Synchronize Enrollments
-  @Post('sync')
-  @RequirePermissions(PERMISSIONS.COURSE_ENROLLMENT_CREATE)
-  async synchronizeEnrollments(@Body() dto: SyncEnrollmentsDto) {
-    const data = await this.enrollmentsService.synchronizeEnrollments(dto);
-    return { success: true, data };
-  }
-
   // List Course Enrollments
   @Get()
   @RequirePermissions(PERMISSIONS.COURSE_ENROLLMENT_READ)
@@ -53,6 +45,22 @@ export class CourseEnrollmentsController {
       query.sectionId,
     );
     return { success: true, ...result };
+  }
+
+  // Get Enrollment By ID
+  @Get(':id')
+  @RequirePermissions(PERMISSIONS.COURSE_ENROLLMENT_READ)
+  async findOne(@Param('id', ParseUUIDPipe) id: string) {
+    const data = await this.enrollmentsService.findOne(id);
+    return { success: true, data };
+  }
+
+  // Synchronize Enrollments
+  @Post('sync')
+  @RequirePermissions(PERMISSIONS.COURSE_ENROLLMENT_CREATE)
+  async synchronizeEnrollments(@Body() dto: SyncEnrollmentsDto) {
+    const data = await this.enrollmentsService.synchronizeEnrollments(dto);
+    return { success: true, data };
   }
 
   // Get Allocation Students
@@ -67,14 +75,6 @@ export class CourseEnrollmentsController {
       query,
     );
     return { success: true, ...result };
-  }
-
-  // Get Enrollment By ID
-  @Get(':id')
-  @RequirePermissions(PERMISSIONS.COURSE_ENROLLMENT_READ)
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const data = await this.enrollmentsService.findOne(id);
-    return { success: true, data };
   }
 
   // Drop Enrollment
