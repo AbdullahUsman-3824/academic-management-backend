@@ -39,7 +39,7 @@ function createPrismaMock(): MockPrisma {
   };
   prisma.$transaction!.mockImplementation(
     (arg: ((tx: unknown) => Promise<unknown>) | Promise<unknown>[]) =>
-      typeof arg === 'function' ? arg(prisma as MockPrisma) : Promise.all(arg),
+      typeof arg === 'function' ? arg(prisma) : Promise.all(arg),
   );
   return prisma as MockPrisma;
 }

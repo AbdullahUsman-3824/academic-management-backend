@@ -61,7 +61,7 @@ function createPrismaMock(): MockPrisma {
   };
   prisma.$transaction!.mockImplementation(
     (arg: ((tx: unknown) => Promise<unknown>) | Promise<unknown>[]) =>
-      typeof arg === 'function' ? arg(prisma as MockPrisma) : Promise.all(arg),
+      typeof arg === 'function' ? arg(prisma) : Promise.all(arg),
   );
   return prisma as MockPrisma;
 }
@@ -78,7 +78,7 @@ describe('SectionService', () => {
     const prisma = createPrismaMock();
     prisma.section.findMany.mockResolvedValue([{ name: 'A' }]);
     prisma.batch.findUnique.mockResolvedValue({ id: 'batch-1' });
-    prisma.section.findFirst.mockImplementation(({ where }: any) => {
+    prisma.section.findFirst.mockImplementation(({ where }: { where: { id?: string } }) => {
       if (where.id === 'source-section') {
         return Promise.resolve({
           id: 'source-section',
@@ -226,7 +226,7 @@ describe('SectionService', () => {
         newSectionId: 'section-B',
         reason: 'Balancing sections',
         transferredById: 'admin-user',
-        transferredAt: expect.any(Date),
+        transferredAt: expect.any(Date) as Date,
       },
     });
   });

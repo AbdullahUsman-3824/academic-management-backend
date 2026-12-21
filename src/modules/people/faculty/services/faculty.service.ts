@@ -494,14 +494,12 @@ export class FacultyService {
   // PRIVATE HELPER METHODS
   // ==========================================
 
-  private async availableUsername(base: string, client: any): Promise<string> {
+  private async availableUsername(base: string, client: Prisma.TransactionClient): Promise<string> {
     const existing = await client.user.findMany({
       where: { username: { startsWith: base } },
       select: { username: true },
     });
-    const used = new Set<string>(
-      existing.map((user: { username: string }) => user.username),
-    );
+    const used = new Set(existing.map((user) => user.username));
     if (!used.has(base)) return base;
     let suffix = 2;
     while (used.has(`${base}.${suffix}`)) suffix += 1;

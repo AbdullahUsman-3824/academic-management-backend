@@ -117,8 +117,8 @@ describe('FeePlansService (degree-wide structure)', () => {
       expect.objectContaining({
         where: { id: 'plan-1' },
         data: expect.objectContaining({
-          components: expect.objectContaining({ deleteMany: {} }),
-        }),
+          components: expect.objectContaining({ deleteMany: {} }) as unknown,
+        }) as unknown,
       }),
     );
     expect(tx.batchFeePlan.create).not.toHaveBeenCalled();

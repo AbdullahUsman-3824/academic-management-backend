@@ -26,6 +26,7 @@ model User {
   reversedPayments     PaymentRecord[]       @relation("PaymentReversedBy")
   auditLogs            AuditLog[]            @relation("FinanceAuditActor")
   sectionTransfers     StudentSectionTransferHistory[] @relation("SectionTransferActor")
+  announcements        Announcement[]        @relation("AnnouncementCreatedBy")
 
   @@map("users")
 }

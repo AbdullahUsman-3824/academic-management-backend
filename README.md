@@ -43,12 +43,14 @@ Production build/run:
 
 ```bash
 npm run build
-node --enable-source-maps dist/src/main.js
+npm run start:prod
 ```
 
 ## Scripts
 
 - `npm run start:dev` — run with file watching.
 - `npm run build` — regenerate Prisma client and compile to `dist/`.
+- `npm run admin:credentials` — set the admin login to `ADMIN_USERNAME` / `ADMIN_PASSWORD` from `.env`.
+  This is the only way to change it; with several admins, add `-- <current username>`.
 - `npm test` — unit test suite.
 - `npm run lint` — ESLint.

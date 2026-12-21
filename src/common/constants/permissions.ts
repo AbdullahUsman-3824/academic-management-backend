@@ -187,6 +187,13 @@ export const PERMISSIONS = {
   SYSTEM_SETTINGS_READ: 'system_settings:read',
   SYSTEM_SETTINGS_UPDATE: 'system_settings:update',
 
+  // Announcements (self:read = the feed addressed to the user's own role)
+  ANNOUNCEMENT_SELF_READ: 'announcement:self:read',
+  ANNOUNCEMENT_CREATE: 'announcement:create',
+  ANNOUNCEMENT_READ: 'announcement:read',
+  ANNOUNCEMENT_UPDATE: 'announcement:update',
+  ANNOUNCEMENT_DELETE: 'announcement:delete',
+
   // =====================================================
   // First-time Institutional Initialization
   // =====================================================

@@ -113,8 +113,11 @@ describe('StudentFeesService.getActiveVoucher', () => {
 
     await svc.getActiveVoucher('user-1');
 
-    expect(prisma.feeVoucher.updateMany).toHaveBeenCalledWith({
-      where: { status: 'ISSUED', dueDate: { lt: expect.any(Date) } },
+    const { updateMany } = prisma.feeVoucher as unknown as {
+      updateMany: jest.Mock;
+    };
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { status: 'ISSUED', dueDate: { lt: expect.any(Date) as Date } },
       data: { status: 'EXPIRED' },
     });
   });

@@ -79,9 +79,9 @@ describe('AdminDashboardService', () => {
           finalizedCount: 23n,
         },
       ]),
-    } as unknown as PrismaService;
+    };
 
-    const service = new AdminDashboardService(prisma);
+    const service = new AdminDashboardService(prisma as unknown as PrismaService);
     const overview = await service.getOverview();
 
     expect(overview.students).toEqual({
@@ -141,12 +141,12 @@ describe('AdminDashboardService', () => {
             ],
           },
           academicSession: { status: AcademicSessionStatus.ACTIVE },
-        }),
+        }) as unknown,
       }),
     );
     expect(prisma.studentCourseResult.groupBy).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ status: ResultStatus.FINALIZED }),
+        where: expect.objectContaining({ status: ResultStatus.FINALIZED }) as unknown,
       }),
     );
     expect(prisma.batchSemester.count).toHaveBeenCalledWith({

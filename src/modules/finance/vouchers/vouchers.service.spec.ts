@@ -9,6 +9,7 @@ function makeRecord(overrides: Record<string, unknown> = {}) {
     dueDate: new Date('2027-01-10T00:00:00.000Z'),
     netAmount: '1000.00',
     paidAmount: '0.00',
+    fineAmount: '0.00',
     graceDays: 0,
     dailyFineAmount: '100.00',
     fineCap: null,
@@ -74,7 +75,11 @@ function buildPrisma(opts: {
     feeInstallment: {
       update: jest.fn(({ data }: { data: unknown }) => data),
     },
+    $executeRaw: jest.fn(() => 1),
     studentFeeRecord: {
+      findUnique: jest.fn(() =>
+        'record' in opts ? opts.record : makeRecord(),
+      ),
       update: jest.fn(({ data }: { data: unknown }) => data),
     },
     auditLog: { create: jest.fn(({ data }: { data: unknown }) => data) },
@@ -162,6 +167,15 @@ describe('VouchersService.issue', () => {
     expect(data.amountDue).toBe('500.00');
     expect(data.fineAmount).toBe('50.00');
     expect(data.totalAmount).toBe('550.00');
+    // The fine must be owed on the target too, or the total cannot be paid.
+    expect(tx.feeInstallment.update).toHaveBeenCalledWith({
+      where: { id: 'inst-1' },
+      data: { fineAmount: '50.00' },
+    });
+    expect(tx.studentFeeRecord.update).toHaveBeenCalledWith({
+      where: { id: 'rec-1' },
+      data: { fineAmount: '50.00' },
+    });
   });
 
   it('rejects when nothing is due', async () => {
@@ -241,6 +255,140 @@ describe('VouchersService.reissue', () => {
   });
 });
 
+describe('VouchersService.findAll', () => {
+  it('reports what was received and what is still payable per challan', async () => {
+    const { prisma } = buildPrisma();
+    const record = makeRecord({ paidAmount: '400.00', fineAmount: '50.00' });
+    const base = {
+      status: 'ISSUED',
+      dueDate: new Date('2999-01-10T00:00:00.000Z'),
+      studentFeeRecord: record,
+    };
+    const rows = [
+      { ...base, id: 'full', installment: null, payments: [{ amount: '400.00' }] },
+      {
+        ...base,
+        id: 'inst',
+        installment: { ...record.installments[0], paidAmount: '200.00' },
+        payments: [],
+      },
+    ];
+    (prisma as unknown as { $transaction: jest.Mock }).$transaction =
+      jest.fn(() => Promise.resolve([rows, 2]));
+    (prisma.feeVoucher as unknown as { count: jest.Mock }).count = jest.fn();
+
+    const { data } = await new VouchersService(prisma).findAll({});
+
+    expect(data[0]).toMatchObject({
+      receivedAmount: '400.00',
+      remainingAmount: '650.00',
+    });
+    expect(data[1]).toMatchObject({
+      receivedAmount: '0.00',
+      remainingAmount: '300.00',
+    });
+    expect(data[0]).not.toHaveProperty('payments');
+  });
+});
+
+describe('VouchersService.reissue late fine', () => {
+  const expired = (overrides: Record<string, unknown> = {}) => ({
+    id: 'v-1',
+    status: 'EXPIRED',
+    studentFeeRecordId: 'rec-1',
+    installmentId: null,
+    fineAmount: '0.00',
+    dueDate: new Date('2027-01-10T00:00:00.000Z'),
+    ...overrides,
+  });
+  const reissue = async (
+    record: Record<string, unknown>,
+    voucher: Record<string, unknown> = {},
+  ) => {
+    const { prisma, tx } = buildPrisma({
+      record: makeRecord(record),
+      voucher: expired(voucher),
+    });
+    const service = new VouchersService(prisma);
+    const preview = await service.reissuePreview('v-1');
+    // Same call the finance desk makes: send back the previewed fine.
+    await service.reissue('v-1', {
+      dueDate: '2027-02-15',
+      fineAmount: Number(preview.fineAmount),
+    });
+    return { tx, created: tx.feeVoucher.create.mock.calls[0][0].data };
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(new Date('2027-01-15T00:00:00.000Z'));
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('saves the fine on the fee record', async () => {
+    const { tx, created } = await reissue({});
+    expect(created.totalAmount).toBe('1500.00');
+    expect(tx.studentFeeRecord.update).toHaveBeenCalledWith({
+      where: { id: 'rec-1' },
+      data: { fineAmount: '500.00' },
+    });
+  });
+
+  it('saves an installment fine without erasing other fines', async () => {
+    const { tx, created } = await reissue(
+      { fineAmount: '70.00' },
+      { installmentId: 'inst-1' },
+    );
+    expect(created.totalAmount).toBe('1000.00');
+    expect(tx.feeInstallment.update).toHaveBeenCalledWith({
+      where: { id: 'inst-1' },
+      data: { fineAmount: '500.00' },
+    });
+    expect(tx.studentFeeRecord.update).toHaveBeenCalledWith({
+      where: { id: 'rec-1' },
+      data: { fineAmount: '570.00' },
+    });
+  });
+
+  it('adds to a fine already owed, up to the cap', async () => {
+    const { created } = await reissue({ fineAmount: '300.00' });
+    expect(created.fineAmount).toBe('800.00');
+    const capped = await reissue({ fineAmount: '300.00', fineCap: '600.00' });
+    expect(capped.created.fineAmount).toBe('600.00');
+  });
+
+  it('charges only the unpaid part of a partly paid fine', async () => {
+    const { tx, created } = await reissue({
+      paidAmount: '1100.00',
+      fineAmount: '300.00',
+    });
+    expect(created.amountDue).toBe('0.00');
+    expect(created.totalAmount).toBe('700.00');
+    expect(tx.studentFeeRecord.update).toHaveBeenCalledWith({
+      where: { id: 'rec-1' },
+      data: { fineAmount: '800.00' },
+    });
+  });
+
+  it('recovers a fine that older reissues kept only on the voucher', async () => {
+    const { created } = await reissue({}, { fineAmount: '200.00' });
+    expect(created.fineAmount).toBe('700.00');
+  });
+
+  it('refuses when a payment changed the balance meanwhile', async () => {
+    const { prisma, tx } = buildPrisma({ voucher: expired() });
+    tx.studentFeeRecord.findUnique.mockReturnValueOnce(
+      makeRecord({ paidAmount: '100.00' }),
+    );
+    await expect(
+      new VouchersService(prisma).reissue('v-1', {
+        dueDate: '2027-02-15',
+        includeFine: true,
+      }),
+    ).rejects.toThrow('balance just changed');
+    expect(tx.feeVoucher.create).not.toHaveBeenCalled();
+  });
+});
+
 describe('VouchersService.issueForRecords', () => {
   it('issues only the current installment and numbers it after the highest used number', async () => {
     const { prisma } = buildPrisma({
@@ -261,11 +409,11 @@ describe('VouchersService.issueForRecords', () => {
     const createMany = (
       prisma.feeVoucher as unknown as { createMany: jest.Mock }
     ).createMany;
-    const rows = createMany.mock.calls[0][0].data as Array<{
+    const [{ data: rows }] = createMany.mock.calls[0] as [{ data: Array<{
       installmentId: string | null;
       voucherNo: string;
       dueDate: Date;
-    }>;
+    }> }];
     expect(rows).toHaveLength(1);
     expect(rows[0].installmentId).toBe('inst-1');
     expect(rows[0].dueDate).toEqual(new Date('2027-01-15'));
@@ -307,7 +455,7 @@ describe('VouchersService.expireOverdueVouchers', () => {
     expect(updateMany).toHaveBeenCalledWith({
       where: {
         status: 'ISSUED',
-        dueDate: { lt: expect.any(Date) },
+        dueDate: { lt: expect.any(Date) as Date },
       },
       data: { status: 'EXPIRED' },
     });

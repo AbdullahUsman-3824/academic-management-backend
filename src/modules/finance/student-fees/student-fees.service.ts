@@ -391,6 +391,6 @@ export class StudentFeesService {
   }
 
   private async institutionSettings(): Promise<ChallanInstitutionSettings> {
-    return await loadInstitutionConfig(this.prisma) as ChallanInstitutionSettings;
+    return loadInstitutionConfig(this.prisma);
   }
 }

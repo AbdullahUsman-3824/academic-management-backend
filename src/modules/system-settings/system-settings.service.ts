@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { Prisma } from '../../generated/prisma/client.js';
 import { SETTINGS, settingDefinition } from './settings.registry';
 import { loadInstitutionConfig } from './institution-config.util';
 
@@ -29,14 +30,14 @@ export class SystemSettingsService {
   async list(category?: string, includeSensitive = false) {
     const rows = await this.prisma.systemSetting.findMany({ where: category ? { category } : undefined });
     const rowByKey = new Map(rows.map((row) => [row.key, row]));
-    const settings = await Promise.all(SETTINGS.filter((d) => !category || d.category === category).map(async (definition) => {
+    const settings = SETTINGS.filter((d) => !category || d.category === category).map((definition) => {
       const row = rowByKey.get(definition.key);
       const configured = definition.secret ? Boolean(row || process.env[BOOTSTRAP_ENV[definition.key]]) : true;
       const legacyValue = definition.secret ? process.env[BOOTSTRAP_ENV[definition.key]] : undefined;
       const existingValue = row?.value;
       const isLegacyEncrypted = typeof existingValue === 'string' && existingValue.startsWith('enc:');
       return { key: definition.key, category: definition.category, description: definition.description, value: definition.secret ? (includeSensitive && !isLegacyEncrypted ? (row?.value ?? legacyValue ?? '') : null) : (row?.value ?? definition.defaultValue), sensitive: Boolean(definition.secret), configured: isLegacyEncrypted ? false : configured };
-    }));
+    });
     if (category && settings.length === 0) throw new NotFoundException(`Unknown system settings category: ${category}`);
     if (category) return settings;
     return settings.reduce<Record<string, typeof settings>>((grouped, setting) => {
@@ -61,14 +62,14 @@ export class SystemSettingsService {
   }
 
   // PATCH /system-settings/:key
-  async update(key: string, input: unknown, actorId?: string, tx: any = this.prisma) {
+  async update(key: string, input: unknown, actorId?: string, tx: Prisma.TransactionClient = this.prisma) {
     const definition = this.validate(key, input);
-    const stored = input;
+    const stored = input as Prisma.InputJsonValue;
     const existing = await tx.systemSetting.findUnique({ where: { key } });
     const oldValue = definition.secret ? (existing ? MASK : null) : (existing?.value ?? definition.defaultValue);
     const newValue = definition.secret ? MASK : input;
-    await tx.systemSetting.upsert({ where: { key }, create: { key, category: definition.category, description: definition.description, value: stored as any, updatedBy: actorId }, update: { value: stored as any, updatedBy: actorId, category: definition.category, description: definition.description } });
-    await tx.systemSettingAudit.create({ data: { key, oldValue: oldValue as any, newValue: newValue as any, changedBy: actorId } });
+    await tx.systemSetting.upsert({ where: { key }, create: { key, category: definition.category, description: definition.description, value: stored, updatedBy: actorId }, update: { value: stored, updatedBy: actorId, category: definition.category, description: definition.description } });
+    await tx.systemSettingAudit.create({ data: { key, oldValue: oldValue === null ? Prisma.DbNull : (oldValue as Prisma.InputJsonValue), newValue: newValue as Prisma.InputJsonValue, changedBy: actorId } });
     this.cache.delete(key);
     return { key, value: definition.secret ? null : input, configured: true };
   }
@@ -95,7 +96,7 @@ export class SystemSettingsService {
   // CROSS-MODULE METHODS
   // ==========================================
 
-  async getValue<T = unknown>(key: string, client: PrismaService | any = this.prisma): Promise<T> {
+  async getValue<T = unknown>(key: string, client: Prisma.TransactionClient = this.prisma): Promise<T> {
     const definition = settingDefinition(key);
     if (!definition) throw new NotFoundException(`Unknown system setting: ${key}`);
     const cached = this.cache.get(key);

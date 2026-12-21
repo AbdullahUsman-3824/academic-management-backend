@@ -7,11 +7,11 @@ import {
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma, FeeVoucher } from '../../../generated/prisma/client';
 import {
+  PaymentStatus,
   VoucherStatus,
   VoucherType,
   FeeRecordStatus,
   InstallmentStatus,
-  StudentAcademicRecordStatus,
 } from '../../../generated/prisma/enums';
 import { IssueVoucherDto } from './dto/issue-voucher.dto';
 import { ReissueVoucherDto } from './dto/reissue-voucher.dto';
@@ -32,6 +32,7 @@ import {
   type ChallanInstitutionSettings,
 } from './challan.html';
 import { auditEntry } from '../common/audit.util';
+import { lockFeeRecord } from '../common/fee-record-lock.util';
 import { VoucherExpiryService } from '../common/voucher-expiry.service';
 import { loadInstitutionConfig } from '../../system-settings/institution-config.util';
 
@@ -104,12 +105,27 @@ export class VouchersService {
           studentFeeRecord: {
             select: {
               id: true,
+              netAmount: true,
+              fineAmount: true,
+              paidAmount: true,
               student: {
                 select: { id: true, stdRegNumber: true, firstName: true, lastName: true },
               },
             },
           },
-          installment: { select: { id: true, sequence: true } },
+          installment: {
+            select: {
+              id: true,
+              sequence: true,
+              amount: true,
+              fineAmount: true,
+              paidAmount: true,
+            },
+          },
+          payments: {
+            where: { status: PaymentStatus.VERIFIED },
+            select: { amount: true },
+          },
         },
       }),
       this.prisma.feeVoucher.count({ where }),
@@ -119,10 +135,21 @@ export class VouchersService {
     // date is EXPIRED even if a concurrent sweep has not persisted it yet, so
     // the desk can reissue it with the late fine.
     const today = await this.expiry.startOfToday();
-    const withStatus = data.map((v) => ({
-      ...v,
-      effectiveStatus: this.expiry.effectiveStatus(v, today),
-    }));
+    const withStatus = data.map(({ payments, ...v }) => {
+      const balance = this.targetBalance(v.studentFeeRecord, v.installment);
+      return {
+        ...v,
+        effectiveStatus: this.expiry.effectiveStatus(v, today),
+        // Verified money received against this challan, and the most the
+        // payment desk can still accept for it.
+        receivedAmount: paisaToAmount(
+          payments.reduce((sum, p) => sum + amountToPaisa(p.amount), 0),
+        ),
+        remainingAmount: paisaToAmount(
+          balance.amountDuePaisa + balance.fineOwedPaisa,
+        ),
+      };
+    });
 
     return {
       data: withStatus,
@@ -165,8 +192,6 @@ export class VouchersService {
     }
 
     let installment: RecordWithDetails['installments'][number] | null = null;
-    let amountDuePaisa: number;
-
     if (dto.installmentId) {
       installment =
         record.installments.find((i) => i.id === dto.installmentId) ?? null;
@@ -176,14 +201,17 @@ export class VouchersService {
       if (installment.status === 'PAID') {
         throw new BadRequestException('That installment is already paid');
       }
-      amountDuePaisa =
-        amountToPaisa(installment.amount) - amountToPaisa(installment.paidAmount);
-    } else {
-      amountDuePaisa =
-        amountToPaisa(record.netAmount) - amountToPaisa(record.paidAmount);
     }
 
-    if (amountDuePaisa <= 0) {
+    // A fine still owed (e.g. from a cancelled reissue) stays on the new challan.
+    const balance = this.targetBalance(record, installment);
+    const amountDuePaisa = balance.amountDuePaisa;
+    const finePaisa =
+      dto.fineAmount != null
+        ? amountToPaisa(dto.fineAmount)
+        : balance.fineOwedPaisa;
+
+    if (amountDuePaisa + finePaisa <= 0) {
       throw new BadRequestException('Nothing is due to issue a challan for');
     }
 
@@ -206,8 +234,6 @@ export class VouchersService {
       );
     }
 
-    const finePaisa =
-      dto.fineAmount != null ? amountToPaisa(dto.fineAmount) : 0;
     const totalPaisa = amountDuePaisa + finePaisa;
     const year = dueDate.getFullYear();
 
@@ -233,6 +259,7 @@ export class VouchersService {
 
       try {
         return await this.prisma.$transaction(async (tx) => {
+          await this.saveTargetFine(tx, record, installment, finePaisa);
           const voucher = await tx.feeVoucher.create({
             data: {
               studentFeeRecordId: record.id,
@@ -295,30 +322,18 @@ export class VouchersService {
     const record = await this.loadRecord(original.studentFeeRecordId);
     if (!record) throw new NotFoundException('Fee record not found');
 
-    let amountDuePaisa: number;
-    if (original.installmentId) {
-      const installment =
-        record.installments.find((i) => i.id === original.installmentId) ??
-        null;
-      amountDuePaisa = installment
-        ? amountToPaisa(installment.amount) -
-          amountToPaisa(installment.paidAmount)
-        : amountToPaisa(record.netAmount) - amountToPaisa(record.paidAmount);
-    } else {
-      amountDuePaisa =
-        amountToPaisa(record.netAmount) - amountToPaisa(record.paidAmount);
-    }
-    if (amountDuePaisa <= 0) {
+    const installment =
+      record.installments.find((i) => i.id === original.installmentId) ?? null;
+    const { amountDuePaisa, fineOwedPaisa } = this.targetBalance(
+      record,
+      installment,
+      original,
+    );
+    if (amountDuePaisa + fineOwedPaisa <= 0) {
       throw new BadRequestException('Nothing is due to reissue a challan for');
     }
 
-    // The fine accrues from the deadline this challan already missed.
-    const finePaisa = computeFinePaisa({
-      dueDate: original.dueDate,
-      graceDays: record.graceDays,
-      dailyFineAmount: record.dailyFineAmount,
-      fineCap: record.fineCap,
-    });
+    const finePaisa = this.withLateFine(record, original, fineOwedPaisa);
 
     return {
       amountDue: paisaToAmount(amountDuePaisa),
@@ -341,21 +356,15 @@ export class VouchersService {
     const record = await this.loadRecord(original.studentFeeRecordId);
     if (!record) throw new NotFoundException('Fee record not found');
 
-    let installment: RecordWithDetails['installments'][number] | null = null;
-    let amountDuePaisa: number;
+    const installment =
+      record.installments.find((i) => i.id === original.installmentId) ?? null;
+    const { amountDuePaisa, fineOwedPaisa } = this.targetBalance(
+      record,
+      installment,
+      original,
+    );
 
-    if (original.installmentId) {
-      installment =
-        record.installments.find((i) => i.id === original.installmentId) ?? null;
-      amountDuePaisa = installment
-        ? amountToPaisa(installment.amount) - amountToPaisa(installment.paidAmount)
-        : amountToPaisa(record.netAmount) - amountToPaisa(record.paidAmount);
-    } else {
-      amountDuePaisa =
-        amountToPaisa(record.netAmount) - amountToPaisa(record.paidAmount);
-    }
-
-    if (amountDuePaisa <= 0) {
+    if (amountDuePaisa + fineOwedPaisa <= 0) {
       throw new BadRequestException('Nothing is due to reissue a challan for');
     }
 
@@ -383,15 +392,9 @@ export class VouchersService {
     if (dto.fineAmount != null) {
       finePaisa = amountToPaisa(dto.fineAmount);
     } else if (dto.includeFine) {
-      // The late fine accrues from the deadline the original challan missed.
-      finePaisa = computeFinePaisa({
-        dueDate: original.dueDate,
-        graceDays: record.graceDays,
-        dailyFineAmount: record.dailyFineAmount,
-        fineCap: record.fineCap,
-      });
+      finePaisa = this.withLateFine(record, original, fineOwedPaisa);
     } else {
-      finePaisa = amountToPaisa(original.fineAmount);
+      finePaisa = fineOwedPaisa;
     }
 
     const totalPaisa = amountDuePaisa + finePaisa;
@@ -418,6 +421,7 @@ export class VouchersService {
 
       try {
         return await this.prisma.$transaction(async (tx) => {
+          await this.saveTargetFine(tx, record, installment, finePaisa);
           const voucher = await tx.feeVoucher.create({
             data: {
               studentFeeRecordId: record.id,
@@ -855,12 +859,114 @@ export class VouchersService {
   // ==========================================
 
   private async institutionSettings(): Promise<ChallanInstitutionSettings> {
-    return await loadInstitutionConfig(this.prisma) as ChallanInstitutionSettings;
+    return await loadInstitutionConfig(this.prisma);
   }
 
   /** Delegates to the shared lazy-expiry helper (also used by student fees). */
   expireOverdueVouchers(): Promise<number> {
     return this.expiry.expireOverdueVouchers();
+  }
+
+  /**
+   * What is still owed on a challan's target (the installment, or the whole
+   * record), split into fee and fine. Payments settle the fee first.
+   * `original` covers challans reissued before fines were saved on the target:
+   * their fine exists only on the voucher row.
+   */
+  private targetBalance(
+    record: Pick<RecordWithDetails, 'netAmount' | 'fineAmount' | 'paidAmount'>,
+    installment: Pick<
+      RecordWithDetails['installments'][number],
+      'amount' | 'fineAmount' | 'paidAmount'
+    > | null,
+    original?: { fineAmount: { toString(): string } },
+  ) {
+    const target = installment ?? record;
+    const feePaisa = amountToPaisa(installment?.amount ?? record.netAmount);
+    const paidPaisa = amountToPaisa(target.paidAmount);
+    const finePaisa = Math.max(
+      amountToPaisa(target.fineAmount),
+      original ? amountToPaisa(original.fineAmount) : 0,
+    );
+    return {
+      amountDuePaisa: Math.max(0, feePaisa - paidPaisa),
+      fineOwedPaisa: Math.max(0, finePaisa - Math.max(0, paidPaisa - feePaisa)),
+    };
+  }
+
+  /**
+   * Fine already owed plus what accrued since the deadline this challan
+   * missed. The plan's cap limits the sum but never lowers a fine already owed.
+   */
+  private withLateFine(
+    record: RecordWithDetails,
+    original: { dueDate: Date },
+    fineOwedPaisa: number,
+  ): number {
+    const total =
+      fineOwedPaisa +
+      computeFinePaisa({
+        dueDate: original.dueDate,
+        graceDays: record.graceDays,
+        dailyFineAmount: record.dailyFineAmount,
+        fineCap: record.fineCap,
+      });
+    return record.fineCap == null
+      ? total
+      : Math.max(fineOwedPaisa, Math.min(total, amountToPaisa(record.fineCap)));
+  }
+
+  /**
+   * Save the challan's fine on the installment and fee record. Payments, dues
+   * and defaulter reports read the fine from there, so a fine kept only on the
+   * voucher would make its total impossible to pay.
+   */
+  private async saveTargetFine(
+    tx: Prisma.TransactionClient,
+    record: RecordWithDetails,
+    installment: RecordWithDetails['installments'][number] | null,
+    fineOwedPaisa: number,
+  ) {
+    await lockFeeRecord(tx, record.id);
+    const current = await tx.studentFeeRecord.findUnique({
+      where: { id: record.id },
+      select: { netAmount: true, paidAmount: true, fineAmount: true },
+    });
+    if (
+      !current ||
+      amountToPaisa(current.netAmount) !== amountToPaisa(record.netAmount) ||
+      amountToPaisa(current.paidAmount) !== amountToPaisa(record.paidAmount) ||
+      amountToPaisa(current.fineAmount) !== amountToPaisa(record.fineAmount)
+    ) {
+      throw new ConflictException(
+        'The fee balance just changed; refresh and try again',
+      );
+    }
+
+    const target = installment ?? record;
+    const feePaisa = amountToPaisa(installment?.amount ?? record.netAmount);
+    const finePaidPaisa = Math.max(
+      0,
+      amountToPaisa(target.paidAmount) - feePaisa,
+    );
+    const newFinePaisa = fineOwedPaisa + finePaidPaisa;
+    const deltaPaisa = newFinePaisa - amountToPaisa(target.fineAmount);
+    if (deltaPaisa === 0) return;
+
+    if (installment) {
+      await tx.feeInstallment.update({
+        where: { id: installment.id },
+        data: { fineAmount: paisaToAmount(newFinePaisa) },
+      });
+    }
+    await tx.studentFeeRecord.update({
+      where: { id: record.id },
+      data: {
+        fineAmount: paisaToAmount(
+          Math.max(0, amountToPaisa(record.fineAmount) + deltaPaisa),
+        ),
+      },
+    });
   }
 
   private isUnique(e: unknown): boolean {

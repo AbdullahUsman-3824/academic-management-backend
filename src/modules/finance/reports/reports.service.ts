@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import {
   FeeRecordStatus,
   PaymentStatus,
   VoucherStatus,
 } from '../../../generated/prisma/enums';
+import { institutionDayFormatter } from '../../system-settings/institution-config.util';
 import { amountToPaisa, paisaToAmount } from '../common/money.util';
 
 const DAY_MS = 86_400_000;
@@ -20,7 +21,7 @@ type RecordRow = {
     id: string;
     stdRegNumber: string;
     firstName: string;
-    lastName: string;
+    lastName: string | null;
     batch: { id: string; name: string } | null;
   } | null;
 };
@@ -144,7 +145,7 @@ export class ReportsService {
         voucherId: latest.id,
         voucherNo: latest.voucherNo,
         stdRegNumber: record.student?.stdRegNumber ?? '—',
-        name: record.student ? `${record.student.firstName} ${record.student.lastName}`.trim() : '—',
+        name: this.studentName(record.student),
         batch: record.student?.batch?.name ?? '—',
         outstanding: paisaToAmount(outstanding),
         expiredOn: latest.dueDate,
@@ -233,6 +234,141 @@ export class ReportsService {
     };
   }
 
+  // GET /finance/reports/collections
+  /** Every VERIFIED payment received between two calendar days, oldest first. */
+  async collections(from: string, to: string) {
+    if (from > to) {
+      throw new BadRequestException('The start date must not be after the end date');
+    }
+    const dayOf = await institutionDayFormatter(this.prisma);
+    // No timezone is more than 14 hours from UTC, so a one-day margin always
+    // covers the range; the exact institution-day check follows below.
+    const payments = await this.prisma.paymentRecord.findMany({
+      where: {
+        status: PaymentStatus.VERIFIED,
+        paidAt: {
+          gte: new Date(new Date(from).getTime() - DAY_MS),
+          lt: new Date(new Date(to).getTime() + 2 * DAY_MS),
+        },
+      },
+      orderBy: [{ paidAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        amount: true,
+        method: true,
+        transactionRef: true,
+        paidAt: true,
+        receivedByName: true,
+        voucher: { select: { voucherNo: true } },
+        studentFeeRecord: {
+          select: {
+            student: {
+              select: {
+                stdRegNumber: true,
+                firstName: true,
+                lastName: true,
+                batch: { select: { name: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    return payments.flatMap((p) => {
+      const date = dayOf(p.paidAt);
+      if (date < from || date > to) return [];
+      const student = p.studentFeeRecord.student;
+      return [
+        {
+          paymentId: p.id,
+          date,
+          stdRegNumber: student.stdRegNumber,
+          name: this.studentName(student),
+          batch: student.batch.name,
+          voucherNo: p.voucher?.voucherNo ?? null,
+          method: p.method,
+          transactionRef: p.transactionRef,
+          receivedBy: p.receivedByName,
+          amount: paisaToAmount(amountToPaisa(p.amount)),
+        },
+      ];
+    });
+  }
+
+  // GET /finance/reports/fee-status
+  /**
+   * One row per student and semester with what is paid and what is still owed.
+   * Uses the same paid/partial/unpaid and defaulter rules as the dashboard, so
+   * the totals agree.
+   */
+  async feeStatus() {
+    const todayStart = this.startOfDay(new Date());
+    const records = await this.prisma.studentFeeRecord.findMany({
+      where: { status: { not: FeeRecordStatus.CANCELLED } },
+      select: {
+        id: true,
+        netAmount: true,
+        fineAmount: true,
+        paidAmount: true,
+        status: true,
+        student: {
+          select: {
+            id: true,
+            stdRegNumber: true,
+            firstName: true,
+            lastName: true,
+            batch: { select: { name: true } },
+          },
+        },
+        studentAcademicRecord: {
+          select: {
+            semester: { select: { number: true } },
+            academicSession: { select: { name: true } },
+          },
+        },
+      },
+    });
+    const vouchers = await this.latestVoucherByRecord(records.map((r) => r.id));
+
+    return records
+      .map((r) => {
+        const outstanding = this.outstandingPaisa(r);
+        const voucher = vouchers.get(r.id);
+        return {
+          recordId: r.id,
+          studentId: r.student.id,
+          stdRegNumber: r.student.stdRegNumber,
+          name: this.studentName(r.student),
+          batch: r.student.batch.name,
+          session: r.studentAcademicRecord.academicSession.name,
+          semester: r.studentAcademicRecord.semester.number,
+          status:
+            r.status === FeeRecordStatus.PAID
+              ? 'PAID'
+              : r.status === FeeRecordStatus.PARTIAL
+                ? 'PARTIAL'
+                : 'UNPAID',
+          defaulter:
+            outstanding > 0 &&
+            voucher !== undefined &&
+            this.isExpiredVoucher(voucher, todayStart),
+          payable: paisaToAmount(amountToPaisa(r.netAmount)),
+          fine: paisaToAmount(amountToPaisa(r.fineAmount)),
+          paid: paisaToAmount(amountToPaisa(r.paidAmount)),
+          outstanding: paisaToAmount(outstanding),
+          voucherNo: voucher?.voucherNo ?? null,
+          dueDate: voucher?.dueDate ?? null,
+        };
+      })
+      .sort(
+        (a, b) =>
+          a.batch.localeCompare(b.batch) ||
+          a.stdRegNumber.localeCompare(b.stdRegNumber) ||
+          a.semester - b.semester,
+      );
+  }
+
   // GET /finance/reports/dues-aging
   /** Outstanding bucketed by days overdue. */
   async duesAging() {
@@ -293,9 +429,7 @@ export class ReportsService {
           voucherId: voucher.id,
           voucherNo: voucher.voucherNo,
           stdRegNumber: r.student?.stdRegNumber ?? '—',
-          name: r.student
-            ? `${r.student.firstName} ${r.student.lastName}`.trim()
-            : '—',
+          name: this.studentName(r.student),
           batch: r.student?.batch?.name ?? '—',
           outstanding: paisaToAmount(this.outstandingPaisa(r)),
           expiredOn: voucher.dueDate,
@@ -345,6 +479,14 @@ export class ReportsService {
   // ==========================================
   // PRIVATE HELPER METHODS
   // ==========================================
+
+  private studentName(
+    student: { firstName: string; lastName: string | null } | null,
+  ): string {
+    return student
+      ? [student.firstName, student.lastName].filter(Boolean).join(' ')
+      : '—';
+  }
 
   private startOfDay(d: Date): Date {
     const x = new Date(d);
@@ -466,6 +608,6 @@ export class ReportsService {
           },
         },
       },
-    }) as unknown as Promise<RecordRow[]>;
+    });
   }
 }

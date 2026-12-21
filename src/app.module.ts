@@ -19,6 +19,7 @@ import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
 import { CsrfGuard } from './common/guards/csrf.guard';
 import { SystemSettingsModule } from './modules/system-settings/system-settings.module';
+import { AnnouncementsModule } from './modules/announcements/announcements.module';
 import { InitializationModule } from './modules/initialization/initialization.module';
 
 @Module({
@@ -38,6 +39,7 @@ import { InitializationModule } from './modules/initialization/initialization.mo
     FinanceModule,
     SystemSettingsModule,
     InitializationModule,
+    AnnouncementsModule,
   ],
   controllers: [AppController],
   providers: [

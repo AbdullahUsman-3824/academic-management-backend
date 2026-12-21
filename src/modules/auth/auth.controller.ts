@@ -5,7 +5,6 @@ import {
   HttpCode,
   HttpStatus,
   Post,
-  Patch,
   Res,
   UseGuards,
 } from '@nestjs/common';
@@ -20,7 +19,6 @@ import type { SafeUser } from '../../common/types/user';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { PERMISSIONS } from '../../common/constants/permissions';
 import { UpdatePasswordDto } from './dto/update-password.dto';
-import { UpdateAdminAccountDto } from './dto/update-admin-account.dto';
 import { SystemSettingsService } from '../system-settings/system-settings.service';
 import { SETTING_KEYS } from '../system-settings/settings.registry';
 
@@ -81,13 +79,5 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   updatePassword(@CurrentUser() user: SafeUser, @Body() dto: UpdatePasswordDto) {
     return this.authService.updatePassword(user, dto);
-  }
-
-  // Update Own Admin Account
-  @Patch('update-account')
-  @UseGuards(JwtAuthGuard)
-  @RequirePermissions(PERMISSIONS.USER_UPDATE)
-  updateOwnAccount(@CurrentUser() user: SafeUser, @Body() dto: UpdateAdminAccountDto) {
-    return this.authService.updateOwnAdminAccount(user, dto);
   }
 }

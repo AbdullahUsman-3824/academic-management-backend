@@ -370,7 +370,9 @@ describe('FeeRecordsService.assignSession', () => {
         generateVouchers: true,
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
-    expect(vouchers.issueForRecords).not.toHaveBeenCalled();
+    expect(
+      (vouchers as unknown as { issueForRecords: jest.Mock }).issueForRecords,
+    ).not.toHaveBeenCalled();
   });
 
   it('issues challans for the new records when asked', async () => {
@@ -387,7 +389,9 @@ describe('FeeRecordsService.assignSession', () => {
       voucherDueDate: '2027-03-31',
     });
 
-    expect(vouchers.issueForRecords).toHaveBeenCalledWith(
+    expect(
+      (vouchers as unknown as { issueForRecords: jest.Mock }).issueForRecords,
+    ).toHaveBeenCalledWith(
       expect.any(Array),
       new Date('2027-03-31'),
       undefined,

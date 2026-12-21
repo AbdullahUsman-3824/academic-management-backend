@@ -3,6 +3,7 @@ import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
 import { PERMISSIONS } from '../../../common/constants/permissions';
 import { ReportsService } from './reports.service';
+import { CollectionsReportDto } from './dto/collections-report.dto';
 import { CollectionSummaryDto } from './dto/collection-summary.dto';
 
 /**
@@ -28,6 +29,22 @@ export class ReportsController {
   @Get('collection-summary')
   async collectionSummary(@Query() query: CollectionSummaryDto) {
     const data = await this.service.collectionSummary(query.from, query.to);
+    return { success: true, data };
+  }
+
+  // Get Verified Payments in a Date Range
+  @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
+  @Get('collections')
+  async collections(@Query() query: CollectionsReportDto) {
+    const data = await this.service.collections(query.from, query.to);
+    return { success: true, data };
+  }
+
+  // Get Fee Status Per Student and Semester
+  @RequirePermissions(PERMISSIONS.FEE_REPORT_READ)
+  @Get('fee-status')
+  async feeStatus() {
+    const data = await this.service.feeStatus();
     return { success: true, data };
   }
 

@@ -5,16 +5,16 @@ describe('SystemSettingsService', () => {
   const rows = new Map<string, { key: string; category: string; description: string; value: unknown }>();
   const tx = {
     systemSetting: {
-      findUnique: jest.fn(async ({ where }: { where: { key: string } }) => rows.get(where.key) ?? null),
-      upsert: jest.fn(async ({ where, create, update }: { where: { key: string }; create: { key: string; category: string; description: string; value: unknown }; update: { value: unknown } }) => {
+      findUnique: jest.fn(({ where }: { where: { key: string } }) => Promise.resolve(rows.get(where.key) ?? null)),
+      upsert: jest.fn(({ where, create, update }: { where: { key: string }; create: { key: string; category: string; description: string; value: unknown }; update: { value: unknown } }) => {
         const row = { ...(rows.get(where.key) ?? create), value: rows.get(where.key) ? update.value : create.value };
         rows.set(where.key, row);
-        return row;
+        return Promise.resolve(row);
       }),
-      findMany: jest.fn(async () => [...rows.values()]),
+      findMany: jest.fn(() => Promise.resolve([...rows.values()])),
     },
-    systemSettingAudit: { create: jest.fn(async () => ({})), findMany: jest.fn(async () => []) },
-    $transaction: jest.fn(async (callback: (client: unknown) => unknown) => callback(tx)),
+    systemSettingAudit: { create: jest.fn(() => Promise.resolve({})), findMany: jest.fn(() => Promise.resolve([])) },
+    $transaction: jest.fn((callback: (client: unknown) => Promise<unknown>): Promise<unknown> => callback(tx)),
   };
 
   let service: SystemSettingsService;
@@ -31,7 +31,7 @@ describe('SystemSettingsService', () => {
   it('updates a setting and writes its audit entry', async () => {
     await service.update('academic.defaultProgramDuration', 6, 'admin-id');
     expect(rows.get('academic.defaultProgramDuration')?.value).toBe(6);
-    expect(tx.systemSettingAudit.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ key: 'academic.defaultProgramDuration', changedBy: 'admin-id' }) }));
+    expect(tx.systemSettingAudit.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ key: 'academic.defaultProgramDuration', changedBy: 'admin-id' }) as unknown }));
   });
 
   it('rejects unknown keys and invalid values', async () => {
@@ -59,6 +59,6 @@ describe('SystemSettingsService', () => {
       expect.objectContaining({ key: 'student.defaultPassword', value: 'initial-password-value', sensitive: true }),
     ]));
     await expect(service.getValue('student.defaultPassword')).resolves.toBe('initial-password-value');
-    expect(tx.systemSettingAudit.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ newValue: '••••••••' }) }));
+    expect(tx.systemSettingAudit.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ newValue: '••••••••' }) as unknown }));
   });
 });

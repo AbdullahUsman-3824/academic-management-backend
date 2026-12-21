@@ -40,6 +40,7 @@ import { AdminDashboardController } from '../../modules/academic/controllers/adm
 import { ResultsController } from '../../modules/courses-management/results/results.controller';
 import { SystemSettingsController } from '../../modules/system-settings/system-settings.controller';
 import { RoleController } from '../../modules/user/role/role.controller';
+import { AnnouncementsController } from '../../modules/announcements/announcements.controller';
 
 const CONTROLLERS = [
   AppController,
@@ -70,6 +71,7 @@ const CONTROLLERS = [
   ResultsController,
   SystemSettingsController,
   RoleController,
+  AnnouncementsController,
 ] as const;
 
 /**
@@ -203,6 +205,50 @@ describe('Route security policy', () => {
     const findOne = handlers.find((h) => h.id === 'StudentsController.findOne');
     expect(me?.permissions).toContain(PERMISSIONS.STUDENT_SELF_READ);
     expect(findOne?.permissions).toContain(PERMISSIONS.STUDENT_READ);
+  });
+
+  it('lets every role read its own session and log out', () => {
+    const session = handlers.filter((h) =>
+      ['AuthController.getMe', 'AuthController.logout'].includes(h.id),
+    );
+    expect(session).toHaveLength(2);
+    // Admin is not in the map: the guard lets it through every check.
+    for (const permissions of Object.values(ROLE_PERMISSION_MAP)) {
+      for (const h of session) {
+        expect(permissions).toEqual(expect.arrayContaining(h.permissions));
+      }
+    }
+  });
+
+  it('lets finance manage fee structures and scholarships but not reverse payments', () => {
+    const finance = ROLE_PERMISSION_MAP[ROLES.FINANCE];
+    const allowed = handlers.filter(
+      (h) =>
+        h.id.startsWith('FeePlansController.') ||
+        h.id.startsWith('ScholarshipsController.'),
+    );
+    expect(allowed.length).toBeGreaterThan(0);
+    for (const h of allowed) {
+      expect(finance).toEqual(expect.arrayContaining(h.permissions));
+    }
+    expect(finance).not.toContain(PERMISSIONS.FEE_PAYMENT_REVERSE);
+  });
+
+  it('lets students and faculty read their announcements but only admin manage them', () => {
+    const routes = handlers.filter((h) =>
+      h.id.startsWith('AnnouncementsController.'),
+    );
+    expect(routes.length).toBeGreaterThan(1);
+    for (const role of [ROLES.STUDENT, ROLES.FACULTY]) {
+      const allowed = routes
+        .filter((h) =>
+          h.permissions.every((p) =>
+            ROLE_PERMISSION_MAP[role].includes(p as string),
+          ),
+        )
+        .map((h) => h.id);
+      expect(allowed).toEqual(['AnnouncementsController.feed']);
+    }
   });
 
   it('grants students the permission required for their fee self-service routes', () => {
