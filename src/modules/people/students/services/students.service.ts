@@ -993,21 +993,15 @@ export class StudentsService {
 
     const currentRecord = student.academicRecords[0];
 
-    // Keep placeholders until their models/queries are implemented.
-    const [courses, recentAssessments, announcements] = await Promise.all([
-      currentRecord
-        ? this.getStudentCourses(currentRecord.id)
-        : Promise.resolve([]),
-      Promise.resolve([]),
-      Promise.resolve([]),
-    ]);
+    const courses = currentRecord
+      ? await this.getStudentCourses(currentRecord.id)
+      : [];
 
     return {
       studentId: student.id,
       currentSemester: currentRecord?.semester.number ?? null,
       courses,
-      recentAssessments,
-      announcements,
+      recentAssessments: [], // placeholder until its query is implemented
       // fee: will be added later
     };
   }

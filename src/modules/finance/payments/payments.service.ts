@@ -16,6 +16,7 @@ import { RecordPaymentDto } from './dto/record-payment.dto';
 import { QueryPaymentsDto } from './dto/query-payments.dto';
 import { amountToPaisa, paisaToAmount } from '../common/money.util';
 import { auditEntry } from '../common/audit.util';
+import { lockFeeRecord } from '../common/fee-record-lock.util';
 import { startOfInstitutionDay } from '../../system-settings/institution-config.util';
 
 type Tx = Prisma.TransactionClient;
@@ -27,16 +28,6 @@ function deriveStatus(
   if (paidPaisa <= 0) return FeeRecordStatus.PENDING;
   if (paidPaisa >= payablePaisa) return FeeRecordStatus.PAID;
   return FeeRecordStatus.PARTIAL;
-}
-
-/**
- * Row-lock the fee record for the rest of the transaction. Every balance
- * change (record, verify, reverse) reads paidAmount and writes it back, so
- * concurrent payments on one fee record must run one at a time or an update
- * is lost. Always take this lock before touching a payment row.
- */
-async function lockFeeRecord(tx: Tx, studentFeeRecordId: string) {
-  await tx.$executeRaw`SELECT 1 FROM "student_fee_records" WHERE "id" = ${studentFeeRecordId}::uuid FOR UPDATE`;
 }
 
 @Injectable()

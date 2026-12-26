@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { ReportsService } from './reports.service';
 
@@ -240,6 +241,99 @@ describe('ReportsService.collectionSummary', () => {
     expect(res.transactionCount).toBe(3);
     expect(res.byDay).toHaveLength(2);
     expect(res.byDay[0]).toEqual({ date: '2027-01-05', count: 2, amount: '1500.00' });
+  });
+});
+
+describe('ReportsService.collections', () => {
+  const payment = (id: string, paidAt: string) => ({
+    id,
+    amount: '1000',
+    method: 'BANK',
+    transactionRef: null,
+    paidAt: new Date(paidAt),
+    receivedByName: 'finance1',
+    voucher: { voucherNo: 'LAW-1' },
+    studentFeeRecord: {
+      student: {
+        stdRegNumber: '2024-LAW-001',
+        firstName: 'Ali',
+        lastName: null,
+        batch: { name: 'Fall 2024' },
+      },
+    },
+  });
+
+  it('keeps payments whose institution calendar day is inside the range', async () => {
+    const findMany = jest.fn((args: { where: { status: string } }) => [
+      payment(`${args.where.status}-before`, '2027-01-04T18:59:00Z'), // 23:59 on the 4th in Karachi
+      payment('first', '2027-01-04T19:00:00Z'), // 00:00 on the 5th
+      payment('last', '2027-01-06T18:59:00Z'), // 23:59 on the 6th
+      payment('after', '2027-01-06T19:00:00Z'), // 00:00 on the 7th
+    ]);
+    const svc = new ReportsService({
+      paymentRecord: { findMany },
+    } as unknown as PrismaService);
+    const rows = await svc.collections('2027-01-05', '2027-01-06');
+
+    expect(rows.map((r) => [r.paymentId, r.date])).toEqual([
+      ['first', '2027-01-05'],
+      ['last', '2027-01-06'],
+    ]);
+    expect(rows[0]).toMatchObject({ name: 'Ali', amount: '1000.00' });
+    expect(findMany.mock.calls[0][0].where.status).toBe('VERIFIED');
+  });
+
+  it('rejects a range that ends before it starts', async () => {
+    const svc = new ReportsService({} as PrismaService);
+    await expect(
+      svc.collections('2027-01-06', '2027-01-05'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('ReportsService.feeStatus', () => {
+  it('reports status, balance and defaulter per student and semester', async () => {
+    const record = (id: string, over: Record<string, unknown>) => ({
+      ...row({ id, netAmount: '10000.00', ...over }),
+      studentAcademicRecord: {
+        semester: { number: 1 },
+        academicSession: { name: 'Fall 2026' },
+      },
+    });
+    const svc = new ReportsService(
+      prismaWithRecords(
+        [
+          record('a', { status: 'PAID', paidAmount: '10000.00' }),
+          record('b', {
+            status: 'PARTIAL',
+            paidAmount: '4000.00',
+            fineAmount: '500.00',
+          }),
+          record('c', { status: 'OVERDUE' }),
+          record('d', { status: 'PENDING' }),
+        ],
+        [
+          voucher({ id: 'v-a', studentFeeRecordId: 'a', status: 'EXPIRED' }),
+          voucher({
+            id: 'v-b',
+            studentFeeRecordId: 'b',
+            dueDate: new Date(now + 5 * DAY),
+          }),
+          voucher({ id: 'v-c', studentFeeRecordId: 'c', status: 'EXPIRED' }),
+        ],
+      ),
+    );
+    const rows = await svc.feeStatus();
+    const summary = Object.fromEntries(
+      rows.map((r) => [r.recordId, [r.status, r.outstanding, r.defaulter]]),
+    );
+
+    expect(summary).toEqual({
+      a: ['PAID', '0.00', false],
+      b: ['PARTIAL', '6500.00', false],
+      c: ['UNPAID', '10000.00', true],
+      d: ['UNPAID', '10000.00', false],
+    });
   });
 });
 

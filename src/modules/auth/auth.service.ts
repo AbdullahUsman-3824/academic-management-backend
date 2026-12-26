@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import * as argon2 from 'argon2';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../database/prisma.service';
@@ -12,7 +12,6 @@ import { UpdatePasswordDto } from './dto/update-password.dto';
 import { ROLES } from '../../common/constants/roles';
 import { SystemSettingsService } from '../system-settings/system-settings.service';
 import { SETTING_KEYS } from '../system-settings/settings.registry';
-import { UpdateAdminAccountDto } from './dto/update-admin-account.dto';
 
 @Injectable()
 export class AuthService {
@@ -128,46 +127,6 @@ export class AuthService {
       passwordHash: await argon2.hash(dto.newPassword), mustChangePassword: false,
     }});
     return { message: 'Password updated successfully' };
-  }
-
-  // PATCH /auth/update-account
-  async updateOwnAdminAccount(actor: SafeUser, dto: UpdateAdminAccountDto) {
-    const actorRole = await this.roleService.findById(actor.roleId);
-    if (actorRole.name.toLowerCase() !== ROLES.ADMIN) {
-      throw new ForbiddenException('Only an administrator can update admin account credentials');
-    }
-
-    const currentUser = await this.prisma.user.findUnique({ where: { id: actor.id } });
-    if (!currentUser || !(await this.userService.verifyPassword(currentUser, dto.currentPassword))) {
-      throw new UnauthorizedException('Current password is incorrect');
-    }
-
-    const minimumLength = await this.systemSettings.getValue<number>(SETTING_KEYS.passwordLength);
-    if (dto.newPassword !== undefined && dto.newPassword.length < minimumLength) {
-      throw new BadRequestException(`Password must be at least ${minimumLength} characters`);
-    }
-
-    const normalizedUsername = dto.newUsername?.trim().toLowerCase();
-    if (dto.newUsername !== undefined && !normalizedUsername) {
-      throw new BadRequestException('Username cannot be empty');
-    }
-    if (normalizedUsername && normalizedUsername !== currentUser.username) {
-      const existing = await this.prisma.user.findUnique({ where: { username: normalizedUsername } });
-      if (existing) throw new ConflictException('Username is already in use');
-    }
-    if (!normalizedUsername && dto.newPassword === undefined) {
-      throw new BadRequestException('Enter a new username or password');
-    }
-
-    const updated = await this.prisma.user.update({
-      where: { id: actor.id },
-      data: {
-        ...(normalizedUsername ? { username: normalizedUsername } : {}),
-        ...(dto.newPassword !== undefined ? { passwordHash: await argon2.hash(dto.newPassword), mustChangePassword: false } : {}),
-      },
-      omit: { passwordHash: true },
-    });
-    return { message: 'Admin account updated successfully', user: await this.toUserResponse(updated) };
   }
 
   // ==========================================

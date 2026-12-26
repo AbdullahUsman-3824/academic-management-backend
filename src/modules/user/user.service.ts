@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -48,6 +49,17 @@ export class UserService {
       );
     }
 
+    // The student and faculty flows pass their transaction and a fixed role, so
+    // only the public endpoint can ask for an admin account.
+    if (!tx) {
+      const role = await client.role.findUnique({ where: { id: data.roleId } });
+      if (role?.name === ROLES.ADMIN) {
+        throw new ForbiddenException(
+          'Admin accounts can only be created by the developer',
+        );
+      }
+    }
+
     const { password: _password, ...rest } = data;
     const passwordHash = await argon2.hash(data.password);
     const mustChangePassword = data.mustChangePassword ?? await this.settings.getValue<boolean>(SETTING_KEYS.firstPasswordChange, client);
@@ -89,9 +101,13 @@ export class UserService {
     });
     if (!existing) throw new NotFoundException(`User with id ${id} not found`);
 
-    if (data.roleId && !(await this.prisma.role.findUnique({ where: { id: data.roleId } }))) {
+    const newRole = data.roleId
+      ? await this.prisma.role.findUnique({ where: { id: data.roleId } })
+      : null;
+    if (data.roleId && !newRole) {
       throw new NotFoundException('Role not found');
     }
+    this.ensureAdminLoginUnchanged(existing, data, newRole?.name);
     const changingAdmin =
       existing.role.name === ROLES.ADMIN &&
       ((data.roleId && data.roleId !== existing.roleId) ||
@@ -320,6 +336,33 @@ export class UserService {
   // ==========================================
   // PRIVATE HELPER METHODS
   // ==========================================
+
+  /**
+   * Admin logins belong to the developer (`npm run admin:credentials`). A role
+   * change counts too: demoting an admin, resetting the password and promoting
+   * the account again would get around the rule.
+   */
+  private ensureAdminLoginUnchanged(
+    existing: { username: string; roleId: string; role: { name: string } },
+    data: UpdateUserDto,
+    newRoleName?: string,
+  ) {
+    const isAdmin = existing.role.name === ROLES.ADMIN;
+    const changesLogin =
+      Boolean(data.password) ||
+      (data.username !== undefined && data.username !== existing.username);
+    const changesRole =
+      data.roleId !== undefined && data.roleId !== existing.roleId;
+
+    if (
+      (isAdmin && (changesLogin || changesRole)) ||
+      (!isAdmin && newRoleName === ROLES.ADMIN)
+    ) {
+      throw new ForbiddenException(
+        'Admin logins can only be changed by the developer',
+      );
+    }
+  }
 
   private async ensureAnotherActiveAdminExists(excludedUserId: string) {
     const activeAdmins = await this.prisma.user.count({

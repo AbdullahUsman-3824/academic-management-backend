@@ -890,7 +890,7 @@ export class AcademicProgressionService {
         },
       },
       orderBy: [{ batch: { name: 'asc' } }, { stdRegNumber: 'asc' }],
-    }) as unknown as Promise<StudentRow[]>;
+    });
   }
 
   /**

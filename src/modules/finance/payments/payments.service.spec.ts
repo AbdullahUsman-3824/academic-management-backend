@@ -262,6 +262,49 @@ describe('PaymentsService transitions', () => {
   });
 });
 
+describe('PaymentsService partial payments', () => {
+  const verifyAmount = async (amount: number, alreadyPaid: string) => {
+    const record = recordFixture();
+    record.paidAmount = alreadyPaid;
+    record.installments[0].paidAmount = alreadyPaid;
+    const { prisma, tx } = buildPrisma({
+      record,
+      voucher: { id: 'v-1', status: 'ISSUED' },
+      payment: {
+        id: 'pay-1',
+        studentFeeRecordId: 'rec-1',
+        installmentId: 'inst-1',
+        voucherId: 'v-1',
+        amount,
+        status: 'PENDING',
+      },
+    });
+    await new PaymentsService(prisma).verify('pay-1', 'finance-1');
+    return tx;
+  };
+
+  it('keeps the challan open and marks the fee PARTIAL', async () => {
+    const tx = await verifyAmount(400, '0.00');
+    expect(tx.studentFeeRecord.update).toHaveBeenCalledWith({
+      where: { id: 'rec-1' },
+      data: { paidAmount: '400.00', status: 'PARTIAL' },
+    });
+    expect(tx.feeVoucher.update).not.toHaveBeenCalled();
+  });
+
+  it('marks the challan PAID once the remaining amount arrives', async () => {
+    const tx = await verifyAmount(600, '400.00');
+    expect(tx.studentFeeRecord.update).toHaveBeenCalledWith({
+      where: { id: 'rec-1' },
+      data: { paidAmount: '1000.00', status: 'PAID' },
+    });
+    expect(tx.feeVoucher.update).toHaveBeenCalledWith({
+      where: { id: 'v-1' },
+      data: { status: 'PAID' },
+    });
+  });
+});
+
 describe('PaymentsService.record concurrency', () => {
   it('locks the fee record before reading its balance', async () => {
     const { prisma, tx } = buildPrisma();

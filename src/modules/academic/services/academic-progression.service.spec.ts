@@ -57,7 +57,7 @@ function createPrismaMock(): MockPrisma {
     $transaction: jest.fn(),
   };
   prisma.$transaction!.mockImplementation(
-    (arg: (tx: unknown) => Promise<unknown>) => arg(prisma as MockPrisma),
+    (arg: (tx: unknown) => Promise<unknown>) => arg(prisma),
   );
   return prisma as MockPrisma;
 }
@@ -373,7 +373,7 @@ describe('AcademicProgressionService', () => {
         }),
       ]);
       prisma.courseAllocation.findMany.mockImplementation(
-        ({ where }: { where: Record<string, any> }) =>
+        ({ where }: { where: { batchCourseAssignment?: { courseId?: string } } }) =>
           Promise.resolve(
             where?.batchCourseAssignment?.courseId
               ? [retakeAllocation('alloc-retake', 'c-fail', 'CS999')]
@@ -613,7 +613,7 @@ describe('AcademicProgressionService', () => {
         expect.objectContaining({
           where: expect.objectContaining({
             status: { equals: 'active', mode: 'insensitive' },
-          }),
+          }) as unknown,
         }),
       );
     });
@@ -646,8 +646,9 @@ describe('AcademicProgressionService', () => {
         academicSessionId: 'session-2',
       });
 
-      const rows = prisma.courseEnrollment.createMany.mock.calls[0][0].data;
-      expect(rows.map((row: { allocationId: string }) => row.allocationId)).toEqual([
+      const [{ data: rows }] = prisma.courseEnrollment.createMany.mock
+        .calls[0] as [{ data: Array<{ allocationId: string }> }];
+      expect(rows.map((row) => row.allocationId)).toEqual([
         'alloc-1',
         'alloc-2',
       ]);
@@ -670,7 +671,7 @@ describe('AcademicProgressionService', () => {
         }),
       ]);
       prisma.courseAllocation.findMany.mockImplementation(
-        ({ where }: { where: Record<string, any> }) =>
+        ({ where }: { where: { batchCourseAssignment?: { courseId?: string } } }) =>
           Promise.resolve(
             where?.batchCourseAssignment?.courseId
               ? [retakeAllocation('alloc-retake', 'c-fail', 'CS999')]
@@ -692,7 +693,8 @@ describe('AcademicProgressionService', () => {
         academicSessionId: 'session-2',
       });
 
-      const rows = prisma.courseEnrollment.createMany.mock.calls[0][0].data;
+      const [{ data: rows }] = prisma.courseEnrollment.createMany.mock
+        .calls[0] as [{ data: Array<{ allocationId: string }> }];
       expect(rows).toEqual(
         expect.arrayContaining([
           expect.objectContaining({

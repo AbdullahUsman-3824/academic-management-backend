@@ -26,7 +26,6 @@ import { QueryVouchersDto } from './dto/query-vouchers.dto';
 import {
   ClassBlockDto,
   ClassIssueDto,
-  ClassScopeDto,
 } from './dto/class-vouchers.dto';
 
 @Controller('finance/vouchers')

@@ -6,6 +6,7 @@ export const ROLE_PERMISSION_MAP: Record<string, string[]> = {
     PERMISSIONS.AUTH_SELF_READ,
     PERMISSIONS.AUTH_SELF_LOGOUT,
     PERMISSIONS.STUDENT_SELF_READ,
+    PERMISSIONS.ANNOUNCEMENT_SELF_READ,
     PERMISSIONS.COURSE_READ,
     PERMISSIONS.STUDENT_MARK_READ,
     PERMISSIONS.SECTION_READ,
@@ -16,6 +17,7 @@ export const ROLE_PERMISSION_MAP: Record<string, string[]> = {
     PERMISSIONS.AUTH_SELF_READ,
     PERMISSIONS.AUTH_SELF_LOGOUT,
     PERMISSIONS.FACULTY_SELF_READ,
+    PERMISSIONS.ANNOUNCEMENT_SELF_READ,
     PERMISSIONS.COURSE_ALLOCATION_SELF_READ,
     PERMISSIONS.COURSE_READ,
     PERMISSIONS.ASSESSMENT_CATEGORY_READ,
@@ -31,24 +33,30 @@ export const ROLE_PERMISSION_MAP: Record<string, string[]> = {
     PERMISSIONS.SEMESTER_READ,
   ],
 
-  // Finance officer: issues/reprints slips, applies the admin-set fine, and
-  // verifies payments manually. Creating fee plans, applying scholarships and
-  // reversing payments are admin-only and therefore NOT mapped here.
+  // Finance officer: owns day-to-day finance work — fee structures (including
+  // the daily fine), scholarships/concessions, challans and payment
+  // verification. Reversing a verified payment stays admin-only and is
+  // therefore NOT mapped here.
   // Read access to batches/students/sections/sessions is granted so finance can
   // resolve the active session and build/view fee records against the academic
   // structure.
   [ROLES.FINANCE]: [
+    PERMISSIONS.AUTH_SELF_READ,
+    PERMISSIONS.AUTH_SELF_LOGOUT,
     PERMISSIONS.STUDENT_READ,
     PERMISSIONS.BATCH_READ,
     PERMISSIONS.SECTION_READ,
     PERMISSIONS.ACADEMIC_SESSION_READ,
     PERMISSIONS.BATCH_FEE_PLAN_READ,
+    PERMISSIONS.BATCH_FEE_PLAN_UPDATE,
     PERMISSIONS.FEE_RECORD_CREATE,
     PERMISSIONS.FEE_RECORD_READ,
     PERMISSIONS.FEE_RECORD_UPDATE,
     PERMISSIONS.FEE_INSTALLMENT_READ,
     PERMISSIONS.FEE_INSTALLMENT_UPDATE,
+    PERMISSIONS.SCHOLARSHIP_CREATE,
     PERMISSIONS.SCHOLARSHIP_READ,
+    PERMISSIONS.SCHOLARSHIP_UPDATE,
     PERMISSIONS.FEE_VOUCHER_CREATE,
     PERMISSIONS.FEE_VOUCHER_READ,
     PERMISSIONS.FEE_VOUCHER_UPDATE,

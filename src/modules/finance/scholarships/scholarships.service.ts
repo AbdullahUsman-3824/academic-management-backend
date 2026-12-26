@@ -397,7 +397,7 @@ export class ScholarshipsService {
     const components = (record.componentsSnapshot ??
       null) as FeeComponentInput[] | null;
 
-    const { discountPaisa, netPaisa, applied } = computeDiscount(
+    const { netPaisa, applied } = computeDiscount(
       totalPaisa,
       components,
       applicable.map((s) => ({

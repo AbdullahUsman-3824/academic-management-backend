@@ -3,7 +3,6 @@ import {
   IsOptional,
   IsString,
   IsUUID,
-  MinLength,
   IsIn,
 } from 'class-validator';
 
