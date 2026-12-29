@@ -44,11 +44,13 @@ describe('UserService', () => {
       'r-admin': { id: 'r-admin', name: 'admin' },
       'r-finance': { id: 'r-finance', name: 'finance' },
     };
-    const save = jest.fn().mockResolvedValue({ id: 'u1' });
+    const save = jest.fn().mockResolvedValue({ id: 'u1', username: 'someone' });
 
-    const serviceFor = (roleId: string) =>
-      new UserService(
-        {
+    const log = jest.fn();
+    const serviceFor = (roleId: string) => {
+      const prisma = {
+          auditLog: { create: log },
+          $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),
           user: {
             findUnique: jest.fn().mockResolvedValue({
               id: 'u1',
@@ -64,17 +66,22 @@ describe('UserService', () => {
               Promise.resolve(roles[where.id] ?? null),
             ),
           },
-        } as unknown as PrismaService,
+        };
+      return new UserService(
+        prisma as unknown as PrismaService,
         {
           getValue: jest.fn().mockResolvedValue(8),
         } as unknown as SystemSettingsService,
       );
+    };
 
-    beforeEach(() => save.mockClear());
+    beforeEach(() => {
+      save.mockClear();
+      log.mockClear();
+    });
 
     it.each([
       ['username', { username: 'new-name' }],
-      ['password', { password: 'new-password-1' }],
       ['role', { roleId: 'r-finance' }],
     ])('refuses to change the %s of an admin account', async (_, data) => {
       await expect(serviceFor('r-admin').update('u1', data)).rejects.toThrow(
@@ -93,9 +100,15 @@ describe('UserService', () => {
     it('still updates other accounts', async () => {
       await serviceFor('r-finance').update('u1', {
         username: 'new-name',
-        password: 'new-password-1',
       });
       expect(save).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends open sessions when rights or access change (H-10)', async () => {
+      await serviceFor('r-finance').update('u1', { status: 'inactive' });
+      const [{ data }] = save.mock.calls[0] as [{ data: object }];
+      expect(data).toMatchObject({ sessionVersion: { increment: 1 } });
     });
   });
 });

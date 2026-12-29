@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Ip,
   Post,
   Res,
   UseGuards,
@@ -34,20 +35,10 @@ export class AuthController {
   async login(
     @Body() dto: LoginDto,
     @Res({ passthrough: true }) res: Response,
+    @Ip() address: string,
   ) {
-    const { accessToken, user } = await this.authService.login(dto);
-
-    const minutes = await this.settings.getValue<number>(SETTING_KEYS.sessionMinutes);
-    const cookieMaxAgeMs = ms(`${minutes}m` as ms.StringValue);
-
-    res.cookie('access_token', accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-      maxAge: cookieMaxAgeMs,
-      path: '/',
-    });
-
+    const { accessToken, user } = await this.authService.login(dto, address);
+    await this.setSessionCookie(res, accessToken);
     return { user };
   }
 
@@ -57,7 +48,11 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @AllowDuringPasswordChange()
   @RequirePermissions(PERMISSIONS.AUTH_SELF_LOGOUT)
-  logout(@Res({ passthrough: true }) res: Response) {
+  async logout(
+    @CurrentUser() user: SafeUser,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    await this.authService.logout(user);
     res.clearCookie('access_token', {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
@@ -81,7 +76,29 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard)
   @AllowDuringPasswordChange()
-  updatePassword(@CurrentUser() user: SafeUser, @Body() dto: UpdatePasswordDto) {
-    return this.authService.updatePassword(user, dto);
+  async updatePassword(
+    @CurrentUser() user: SafeUser,
+    @Body() dto: UpdatePasswordDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const { message, accessToken } = await this.authService.updatePassword(
+      user,
+      dto,
+    );
+    if (accessToken) await this.setSessionCookie(res, accessToken);
+    return { message };
+  }
+
+  private async setSessionCookie(res: Response, accessToken: string) {
+    const minutes = await this.settings.getValue<number>(
+      SETTING_KEYS.sessionMinutes,
+    );
+    res.cookie('access_token', accessToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+      maxAge: ms(`${minutes}m` as ms.StringValue),
+      path: '/',
+    });
   }
 }

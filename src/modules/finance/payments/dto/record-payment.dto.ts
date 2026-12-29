@@ -29,18 +29,18 @@ export class RecordPaymentDto {
   @IsUUID()
   installmentId?: string;
 
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
   @Max(9_999_999_999.99)
   amount!: number;
 
   /**
    * Optional late fine the finance desk adds while recording this payment.
-   * It is added to the fine owed (up to the plan's cap)
-   * before the over-payment guard runs, so the payment may cover it.
+   * It is kept on the payment and charged (up to the plan's cap) only when a
+   * second person verifies it; the payment itself may already cover it.
    */
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(9_999_999_999.99)
   fineAmount?: number;
@@ -48,10 +48,16 @@ export class RecordPaymentDto {
   @IsEnum(PaymentMethod)
   method!: PaymentMethod;
 
+  /** Required for every method except cash; one transfer is credited once. */
   @IsOptional()
   @IsString()
   @MaxLength(120)
   transactionRef?: string;
+
+  /** Unique per submitted form, so a double click records one payment. */
+  @IsOptional()
+  @IsUUID()
+  requestId?: string;
 
   @IsOptional()
   @IsString()

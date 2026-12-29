@@ -12,12 +12,8 @@ import { Pool } from 'pg';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import { ROLES } from '../src/common/constants/roles.js';
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL?.includes('sslmode=require')
-    ? { rejectUnauthorized: false }
-    : undefined,
-});
+// TLS follows the connection string, and the server's certificate is checked.
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
 
 async function main() {
@@ -65,6 +61,7 @@ async function main() {
       mustChangePassword: false,
       failedLoginAttempts: 0,
       lockedUntil: null,
+      sessionVersion: { increment: 1 },
     },
   });
   console.log(

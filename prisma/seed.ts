@@ -11,12 +11,8 @@ import { seedSemesters } from './seed/semesters.seed';
 import { seedAssessmentCategories } from './seed/assessment-categories.seed';
 import { seedSystemSettings } from './seed/system-settings.seed';
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL?.includes('sslmode=require')
-    ? { rejectUnauthorized: false }
-    : undefined,
-});
+// TLS follows the connection string, and the server's certificate is checked.
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });

@@ -18,6 +18,10 @@ import { PERMISSIONS } from '../../../common/constants/permissions';
 import type { SafeUser } from '../../../common/types/user';
 import { ScholarshipsService } from './scholarships.service';
 import { GrantScholarshipDto } from './dto/grant-scholarship.dto';
+import {
+  ApproveScholarshipDto,
+  RevokeScholarshipDto,
+} from './dto/decide-scholarship.dto';
 import { UpdateScholarshipDto } from './dto/update-scholarship.dto';
 import { QueryScholarshipsDto } from './dto/query-scholarships.dto';
 
@@ -32,7 +36,14 @@ export class ScholarshipsController {
   @HttpCode(HttpStatus.CREATED)
   async grant(@Body() dto: GrantScholarshipDto, @CurrentUser() user: SafeUser) {
     const data = await this.service.create(dto, user.id);
-    return { success: true, message: 'Scholarship sent for approval', data };
+    return {
+      success: true,
+      message:
+        data.status === 'ACTIVE'
+          ? 'Scholarship granted'
+          : 'Scholarship sent for approval',
+      data,
+    };
   }
 
   // Get All Scholarships
@@ -76,9 +87,10 @@ export class ScholarshipsController {
   @Post(':id/approve')
   async approve(
     @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ApproveScholarshipDto,
     @CurrentUser() user: SafeUser,
   ) {
-    const data = await this.service.approve(id, user.id);
+    const data = await this.service.approve(id, dto.updatedAt, user.id);
     return { success: true, message: 'Scholarship approved', data };
   }
 
@@ -98,9 +110,27 @@ export class ScholarshipsController {
   @Post(':id/revoke')
   async revoke(
     @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RevokeScholarshipDto,
     @CurrentUser() user: SafeUser,
   ) {
-    const data = await this.service.revoke(id, user.id);
-    return { success: true, message: 'Scholarship revoked', data };
+    const data = await this.service.revoke(id, user.id, dto.reason);
+    return {
+      success: true,
+      message: data.awaitingConfirmation
+        ? 'Another person must confirm this revocation'
+        : 'Scholarship revoked',
+      data,
+    };
+  }
+
+  // Keep Scholarship (turn down a revocation request)
+  @RequirePermissions(PERMISSIONS.SCHOLARSHIP_UPDATE)
+  @Post(':id/keep')
+  async keep(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.keep(id, user.id);
+    return { success: true, message: 'Scholarship kept', data };
   }
 }

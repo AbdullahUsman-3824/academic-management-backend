@@ -7,6 +7,7 @@ import { UserModule } from '../user/user.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './jwt.strategy';
+import { requireJwtSecret } from '../../common/security/jwt-secret';
 import { SystemSettingsModule } from '../system-settings/system-settings.module';
 
 @Module({
@@ -17,13 +18,8 @@ import { SystemSettingsModule } from '../system-settings/system-settings.module'
     PassportModule,
     JwtModule.registerAsync({
       useFactory: () => {
-        const secret = process.env.JWT_SECRET;
-        if (!secret) {
-          throw new Error('JWT_SECRET is not defined');
-        }
-
         return {
-          secret,
+          secret: requireJwtSecret(),
           signOptions: {
             expiresIn: (process.env.JWT_EXPIRES_IN ??
               '1d') as SignOptions['expiresIn'],

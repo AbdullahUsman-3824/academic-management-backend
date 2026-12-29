@@ -4,6 +4,7 @@ import {
   IsNumber,
   IsInt,
   IsEnum,
+  IsDateString,
   Min,
   Max,
   IsArray,
@@ -13,10 +14,7 @@ import {
   ArrayMaxSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import {
-  FeeComponentType,
-  FeePlanStatus,
-} from '../../../../generated/prisma/enums';
+import { FeeComponentType } from '../../../../generated/prisma/enums';
 
 /**
  * One component of the batch's degree-wide structure. `code` is optional — a
@@ -35,7 +33,7 @@ export class FeePlanComponentDto {
   @IsEnum(FeeComponentType)
   type!: FeeComponentType;
 
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
   @Max(9_999_999_999.99)
   amount!: number;
@@ -65,13 +63,13 @@ export class UpsertFeeStructureDto {
   graceDays?: number;
 
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(9_999_999_999.99)
   dailyFineAmount?: number;
 
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(9_999_999_999.99)
   fineCap?: number;
@@ -81,8 +79,10 @@ export class UpsertFeeStructureDto {
   @Min(1)
   @Max(3)
   installmentCount?: number;
+}
 
-  @IsOptional()
-  @IsEnum(FeePlanStatus)
-  status?: FeePlanStatus;
+/** `updatedAt` of the draft as the approver saw it. */
+export class ActivateFeeStructureDto {
+  @IsDateString()
+  updatedAt!: string;
 }

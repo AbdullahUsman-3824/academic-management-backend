@@ -83,7 +83,7 @@ export class SectionController {
 
   // Get Section Transfer History
   @Get(':sectionId/transfers')
-  @RequirePermissions(PERMISSIONS.SECTION_READ)
+  @RequirePermissions(PERMISSIONS.STUDENT_ACADEMIC_RECORD_UPDATE)
   transfers(
     @Param('batchId', ParseUUIDPipe) batchId: string,
     @Param('sectionId', ParseUUIDPipe) sectionId: string,

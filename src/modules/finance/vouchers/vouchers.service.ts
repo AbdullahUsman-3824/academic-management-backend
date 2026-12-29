@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma, FeeVoucher } from '../../../generated/prisma/client';
@@ -14,8 +15,9 @@ import {
   InstallmentStatus,
 } from '../../../generated/prisma/enums';
 import { IssueVoucherDto } from './dto/issue-voucher.dto';
+import { IssueCustomVoucherDto } from './dto/issue-custom-voucher.dto';
 import { ReissueVoucherDto } from './dto/reissue-voucher.dto';
-import { ApplyFineDto } from './dto/apply-fine.dto';
+import { ApplyFineDto, DecideWaiverDto } from './dto/apply-fine.dto';
 import { QueryVouchersDto } from './dto/query-vouchers.dto';
 import {
   ClassBlockDto,
@@ -27,8 +29,20 @@ import {
   assertFineWithinCap,
   computeFinePaisa,
   generateVoucherNo,
+  parseDueDate,
 } from '../common/voucher.util';
-import { buildChallanSnapshot } from '../common/challan.util';
+import {
+  buildChallanSnapshot,
+  CHALLAN_RECORD_INCLUDE,
+} from '../common/challan.util';
+import {
+  changeFine,
+  planCustomInstallment,
+  recordRemainingPaisa,
+  unpaidFinePaisa,
+} from '../common/balance.util';
+import { isAdmin } from '../common/actor.util';
+import { syncChallans } from '../common/challan-sync.util';
 import {
   renderChallanHtml,
   renderChallansHtml,
@@ -38,32 +52,23 @@ import {
 import { auditEntry } from '../common/audit.util';
 import { lockFeeRecord, lockFeeRecords } from '../common/fee-record-lock.util';
 import { VoucherExpiryService } from '../common/voucher-expiry.service';
-import { loadInstitutionConfig } from '../../system-settings/institution-config.util';
-
-const RECORD_INCLUDE = {
-  student: {
-    include: {
-      batch: { select: { name: true, programDuration: true } },
-    },
-  },
-  batchFeePlan: {
-    select: { id: true, name: true },
-  },
-  // The semester + session of a fee record live on its academic record now
-  // that the fee structure itself is degree-wide.
-  studentAcademicRecord: {
-    select: {
-      semester: { select: { number: true } },
-      academicSession: { select: { name: true } },
-      section: { select: { name: true } },
-    },
-  },
-  installments: { orderBy: { sequence: 'asc' as const } },
-} satisfies Prisma.StudentFeeRecordInclude;
+import {
+  loadInstitutionConfig,
+  loadPaymentAccount,
+  startOfInstitutionDay,
+} from '../../system-settings/institution-config.util';
 
 type RecordWithDetails = Prisma.StudentFeeRecordGetPayload<{
-  include: typeof RECORD_INCLUDE;
+  include: typeof CHALLAN_RECORD_INCLUDE;
 }>;
+
+/** Clears a fine waiver nobody has decided on yet. */
+const NO_WAIVER = {
+  waiverFineAmount: null,
+  waiverRequestedById: null,
+  waiverRequestedAt: null,
+  waiverReason: null,
+} as const;
 
 @Injectable()
 export class VouchersService {
@@ -221,76 +226,42 @@ export class VouchersService {
       dto.fineAmount != null
         ? amountToPaisa(dto.fineAmount)
         : balance.fineOwedPaisa;
+    await this.assertNoSilentWaiver(finePaisa, balance.fineOwedPaisa, actorId);
     assertFineWithinCap(record.fineCap, finePaisa, balance.fineOwedPaisa);
 
     if (amountDuePaisa + finePaisa <= 0) {
       throw new BadRequestException('Nothing is due to issue a challan for');
     }
 
-    const dueDate = new Date(dto.dueDate);
-    if (Number.isNaN(dueDate.getTime())) {
-      throw new BadRequestException('dueDate is invalid');
-    }
+    const dueDate = parseDueDate(dto.dueDate, await this.expiry.startOfToday());
 
     const totalPaisa = amountDuePaisa + finePaisa;
-    const year = dueDate.getFullYear();
-
-    const bank = {
-      name: dto.bankName ?? null,
-      branch: dto.bankBranch ?? null,
-      iban: dto.iban ?? null,
-      channel: dto.paymentChannel ?? null,
-    };
+    const year = dueDate.getUTCFullYear();
+    const bank = await loadPaymentAccount(this.prisma);
 
     const issuedByName = await this.actorName(actorId);
 
     for (let attempt = 0; attempt < 5; attempt++) {
       const voucherNo = await this.nextVoucherNo(year, attempt);
-      const snapshot = buildChallanSnapshot(record, installment, {
-        voucherNo,
-        amountDue: paisaToAmount(amountDuePaisa),
-        fine: paisaToAmount(finePaisa),
-        total: paisaToAmount(totalPaisa),
-        dueDate,
-        bank,
-      });
 
       try {
         return await this.prisma.$transaction(async (tx) => {
           // Takes the record lock, so the live check below cannot be raced.
           await this.saveTargetFine(tx, record, installment, finePaisa);
-          const live = await tx.feeVoucher.findFirst({
-            where: {
-              studentFeeRecordId: record.id,
-              installmentId: installment?.id ?? null,
-              status: { in: [VoucherStatus.ISSUED, VoucherStatus.EXPIRED] },
-            },
-            select: { voucherNo: true },
-          });
+          const live = await this.findLive(tx, record.id, installment?.id ?? null);
           if (live) {
             throw new ConflictException(
               `An active challan (${live.voucherNo}) already exists for this fee; reissue it instead`,
             );
           }
-          const voucher = await tx.feeVoucher.create({
-            data: {
-              studentFeeRecordId: record.id,
-              installmentId: installment?.id ?? null,
-              type: installment ? VoucherType.INSTALLMENT : VoucherType.FULL,
-              voucherNo,
-              amountDue: paisaToAmount(amountDuePaisa),
-              fineAmount: paisaToAmount(finePaisa),
-              totalAmount: paisaToAmount(totalPaisa),
-              dueDate,
-              paymentChannel: dto.paymentChannel,
-              bankName: dto.bankName,
-              bankBranch: dto.bankBranch,
-              iban: dto.iban,
-              snapshotJson: snapshot as unknown as Prisma.InputJsonValue,
-              status: VoucherStatus.ISSUED,
-              issuedById: actorId ?? null,
-              issuedByName,
-            },
+          const voucher = await this.createChallan(tx, record, installment, {
+            voucherNo,
+            amountDuePaisa,
+            finePaisa,
+            dueDate,
+            bank,
+            actorId,
+            issuedByName,
           });
           await tx.auditLog.create({
             data: auditEntry({
@@ -302,12 +273,54 @@ export class VouchersService {
               afterJson: {
                 voucherNo,
                 installmentId: installment?.id ?? null,
+                fineAmount: paisaToAmount(finePaisa),
+                fineOwedBefore: paisaToAmount(balance.fineOwedPaisa),
                 dueDate: dueDate.toISOString(),
               },
             }),
           });
           return voucher;
         });
+      } catch (e) {
+        if (this.isUnique(e)) continue;
+        throw e;
+      }
+    }
+    throw new ConflictException('Could not allocate a unique challan number');
+  }
+
+  // POST /finance/vouchers/issue-custom
+  /**
+   * A challan for the amount one student can pay now. Their installment is cut
+   * (or raised) to exactly that amount and the difference moves to the next
+   * installments, so the fee as a whole stays the same. An open challan for the
+   * same money is replaced; its late fine stays owed.
+   */
+  async issueCustom(
+    dto: IssueCustomVoucherDto,
+    actorId?: string,
+  ): Promise<FeeVoucher> {
+    const dueDate = parseDueDate(dto.dueDate, await this.expiry.startOfToday());
+    const bank = await loadPaymentAccount(this.prisma);
+    const issuedByName = await this.actorName(actorId);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const voucherNo = await this.nextVoucherNo(
+        dueDate.getUTCFullYear(),
+        attempt,
+      );
+      try {
+        return await this.prisma.$transaction(
+          (tx) =>
+            this.issueCustomLocked(tx, dto, {
+              voucherNo,
+              dueDate,
+              bank,
+              actorId,
+              issuedByName,
+            }),
+          { timeout: 60_000 },
+        );
       } catch (e) {
         if (this.isUnique(e)) continue;
         throw e;
@@ -327,9 +340,7 @@ export class VouchersService {
       where: { id },
     });
     if (!original) throw new NotFoundException('Voucher not found');
-    if (original.status === VoucherStatus.PAID) {
-      throw new BadRequestException('A paid challan cannot be reissued');
-    }
+    this.assertReissuable(original);
 
     const record = await this.loadRecord(original.studentFeeRecordId);
     if (!record) throw new NotFoundException('Fee record not found');
@@ -345,7 +356,8 @@ export class VouchersService {
       throw new BadRequestException('Nothing is due to reissue a challan for');
     }
 
-    const finePaisa = this.withLateFine(record, original, fineOwedPaisa);
+    const today = await this.expiry.startOfToday();
+    const finePaisa = this.withLateFine(record, original, fineOwedPaisa, today);
 
     return {
       amountDue: paisaToAmount(amountDuePaisa),
@@ -361,9 +373,7 @@ export class VouchersService {
       where: { id },
     });
     if (!original) throw new NotFoundException('Voucher not found');
-    if (original.status === VoucherStatus.PAID) {
-      throw new BadRequestException('A paid challan cannot be reissued');
-    }
+    this.assertReissuable(original);
 
     const record = await this.loadRecord(original.studentFeeRecordId);
     if (!record) throw new NotFoundException('Fee record not found');
@@ -380,86 +390,72 @@ export class VouchersService {
       throw new BadRequestException('Nothing is due to reissue a challan for');
     }
 
-    const dueDate = new Date(dto.dueDate);
-    if (Number.isNaN(dueDate.getTime())) {
-      throw new BadRequestException('dueDate is invalid');
-    }
+    const today = await this.expiry.startOfToday();
+    const dueDate = parseDueDate(dto.dueDate, today);
 
-    let finePaisa: number;
-    if (dto.fineAmount != null) {
-      finePaisa = amountToPaisa(dto.fineAmount);
-    } else if (dto.includeFine) {
-      finePaisa = this.withLateFine(record, original, fineOwedPaisa);
-    } else {
-      finePaisa = fineOwedPaisa;
-    }
+    // The late fine is always included; leaving it out is a waiver.
+    const dueFinePaisa = this.withLateFine(
+      record,
+      original,
+      fineOwedPaisa,
+      today,
+    );
+    const finePaisa =
+      dto.fineAmount != null ? amountToPaisa(dto.fineAmount) : dueFinePaisa;
+    await this.assertNoSilentWaiver(finePaisa, dueFinePaisa, actorId);
     assertFineWithinCap(record.fineCap, finePaisa, fineOwedPaisa);
 
     const totalPaisa = amountDuePaisa + finePaisa;
-    const year = dueDate.getFullYear();
-    const bank = {
-      name: dto.bankName ?? original.bankName,
-      branch: dto.bankBranch ?? original.bankBranch,
-      iban: dto.iban ?? original.iban,
-      channel: dto.paymentChannel ?? original.paymentChannel,
-    };
+    const year = dueDate.getUTCFullYear();
+    const bank = await loadPaymentAccount(this.prisma);
 
     const issuedByName = await this.actorName(actorId);
 
     for (let attempt = 0; attempt < 5; attempt++) {
       const voucherNo = await this.nextVoucherNo(year, attempt);
-      const snapshot = buildChallanSnapshot(record, installment, {
-        voucherNo,
-        amountDue: paisaToAmount(amountDuePaisa),
-        fine: paisaToAmount(finePaisa),
-        total: paisaToAmount(totalPaisa),
-        dueDate,
-        bank,
-      });
 
       try {
         return await this.prisma.$transaction(async (tx) => {
           // Takes the record lock, so the checks below cannot be raced.
           await this.saveTargetFine(tx, record, installment, finePaisa);
-          const live = await tx.feeVoucher.findFirst({
-            where: {
-              studentFeeRecordId: record.id,
-              installmentId: original.installmentId,
-              status: VoucherStatus.ISSUED,
-              id: { not: original.id },
-            },
-            select: { voucherNo: true },
-          });
+          this.assertReissuable(
+            await tx.feeVoucher.findUniqueOrThrow({ where: { id: original.id } }),
+          );
+          const live = await this.findLive(
+            tx,
+            record.id,
+            original.installmentId,
+            original.id,
+          );
           if (live) {
             throw new ConflictException(
               `Another active challan (${live.voucherNo}) already exists for this fee`,
             );
           }
           await this.assertNoWaitingPayment(tx, original.id);
-          const voucher = await tx.feeVoucher.create({
-            data: {
-              studentFeeRecordId: record.id,
-              installmentId: installment?.id ?? null,
-              type: installment ? VoucherType.INSTALLMENT : VoucherType.FULL,
-              voucherNo,
-              amountDue: paisaToAmount(amountDuePaisa),
-              fineAmount: paisaToAmount(finePaisa),
-              totalAmount: paisaToAmount(totalPaisa),
-              dueDate,
-              paymentChannel: bank.channel ?? undefined,
-              bankName: bank.name ?? undefined,
-              bankBranch: bank.branch ?? undefined,
-              iban: bank.iban ?? undefined,
-              snapshotJson: snapshot as unknown as Prisma.InputJsonValue,
-              status: VoucherStatus.ISSUED,
-              reissuedFromId: original.id,
-              issuedById: actorId ?? null,
-              issuedByName,
-            },
-          });
+          // Close the old challan first: only one may be live at a time.
           await tx.feeVoucher.update({
             where: { id: original.id },
-            data: { status: VoucherStatus.REISSUED },
+            data: {
+              status: VoucherStatus.REISSUED,
+              lateFineCharged: paisaToAmount(
+                Math.max(
+                  amountToPaisa(original.lateFineCharged),
+                  this.accruedFine(record, original, today),
+                ),
+              ),
+              ...NO_WAIVER,
+            },
+          });
+          const voucher = await this.createChallan(tx, record, installment, {
+            voucherNo,
+            amountDuePaisa,
+            finePaisa,
+            dueDate,
+            bank,
+            reissuedFromId: original.id,
+            actorId,
+            issuedByName,
           });
           await tx.auditLog.create({
             data: auditEntry({
@@ -468,9 +464,16 @@ export class VouchersService {
               action: 'reissue',
               actorId,
               amount: paisaToAmount(totalPaisa),
+              beforeJson: {
+                voucherNo: original.voucherNo,
+                status: original.status,
+                fineAmount: original.fineAmount.toString(),
+                fineDue: paisaToAmount(dueFinePaisa),
+              },
               afterJson: {
                 voucherNo,
                 reissuedFrom: original.id,
+                fineAmount: paisaToAmount(finePaisa),
                 dueDate: dueDate.toISOString(),
               },
               remarks: dto.reason ?? null,
@@ -487,76 +490,114 @@ export class VouchersService {
   }
 
   // POST /finance/vouchers/:id/apply-fine
+  /**
+   * Set the fine of an open challan. Raising it (or charging the late days
+   * accrued so far, when no amount is given) takes effect at once, up to the
+   * plan's cap. Lowering it is a waiver: from a finance officer it only becomes
+   * a request, which another person has to approve. An admin's takes effect.
+   */
   async applyFine(id: string, dto: ApplyFineDto, actorId?: string) {
     return this.prisma.$transaction(async (tx) => {
-      const voucher = await this.lockVoucher(tx, id);
-      if (
-        voucher.status !== VoucherStatus.ISSUED &&
-        voucher.status !== VoucherStatus.EXPIRED
-      ) {
-        throw new BadRequestException(
-          'A fine can only be applied to an active or expired challan',
-        );
-      }
-
-      const record = voucher.studentFeeRecord;
-      const finePaisa =
+      const { voucher, record, installment } = await this.lockOpen(tx, id);
+      const currentPaisa = amountToPaisa((installment ?? record).fineAmount);
+      const chargedPaisa = amountToPaisa(voucher.lateFineCharged);
+      const accruedPaisa = this.accruedFine(
+        record,
+        voucher,
+        await startOfInstitutionDay(tx),
+      );
+      const newPaisa =
         dto.fineAmount != null
           ? amountToPaisa(dto.fineAmount)
-          : computeFinePaisa({
-              dueDate: voucher.dueDate,
-              graceDays: record.graceDays,
-              dailyFineAmount: record.dailyFineAmount,
-              fineCap: record.fineCap,
-            });
-      assertFineWithinCap(
-        record.fineCap,
-        finePaisa,
-        amountToPaisa((voucher.installment ?? record).fineAmount),
-      );
-      const totalPaisa = amountToPaisa(voucher.amountDue) + finePaisa;
+          : currentPaisa +
+            this.withinCap(record, currentPaisa, accruedPaisa - chargedPaisa);
 
-      const updated = await tx.feeVoucher.update({
-        where: { id },
-        data: {
-          fineAmount: paisaToAmount(finePaisa),
-          totalAmount: paisaToAmount(totalPaisa),
-        },
-      });
-
-      // Keep the record/installment fine consistent.
-      if (voucher.installmentId && voucher.installment) {
-        await tx.feeInstallment.update({
-          where: { id: voucher.installment.id },
-          data: { fineAmount: paisaToAmount(finePaisa) },
-        });
-        const sumFinePaisa = record.installments.reduce(
-          (acc, i) =>
-            acc + (i.id === voucher.installmentId ? finePaisa : amountToPaisa(i.fineAmount)),
-          0,
-        );
-        await tx.studentFeeRecord.update({
-          where: { id: record.id },
-          data: { fineAmount: paisaToAmount(sumFinePaisa) },
-        });
-      } else {
-        await tx.studentFeeRecord.update({
-          where: { id: record.id },
-          data: { fineAmount: paisaToAmount(finePaisa) },
+      if (newPaisa < currentPaisa) {
+        if (await isAdmin(tx, actorId)) {
+          const reason = this.waiverReason(dto.remarks);
+          return this.lowerFine(tx, voucher, newPaisa, actorId, reason);
+        }
+        return this.requestWaiver(tx, voucher.id, {
+          record,
+          installment,
+          currentPaisa,
+          newPaisa,
+          reason: dto.remarks,
+          actorId,
         });
       }
 
+      assertFineWithinCap(record.fineCap, newPaisa, currentPaisa);
+      const deltaPaisa = newPaisa - currentPaisa;
+      await changeFine(tx, record.id, voucher.installmentId, deltaPaisa);
+      await tx.feeVoucher.update({
+        where: { id },
+        data: {
+          lateFineCharged: paisaToAmount(chargedPaisa + deltaPaisa),
+          ...NO_WAIVER,
+        },
+      });
+      await syncChallans(tx, record.id, actorId);
+      await this.auditFine(tx, 'apply_fine', id, {
+        actorId,
+        currentPaisa,
+        newPaisa,
+        remarks: dto.remarks,
+      });
+      return tx.feeVoucher.findUniqueOrThrow({ where: { id } });
+    });
+  }
+
+  // POST /finance/vouchers/:id/fine-waiver/approve
+  /**
+   * Lower the fine as requested. The person who asked may not approve it,
+   * unless they are an admin.
+   */
+  async approveWaiver(id: string, dto: DecideWaiverDto, actorId?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const { voucher } = await this.lockOpen(tx, id);
+      if (voucher.waiverFineAmount == null) {
+        throw new BadRequestException('No fine waiver is waiting on this challan');
+      }
+      if (
+        (!actorId || voucher.waiverRequestedById === actorId) &&
+        !(await isAdmin(tx, actorId))
+      ) {
+        throw new ForbiddenException(
+          'You asked for this waiver, so another person must approve it',
+        );
+      }
+      const newPaisa = amountToPaisa(voucher.waiverFineAmount);
+      if (amountToPaisa(dto.fineAmount) !== newPaisa) {
+        throw new ConflictException(
+          'The waiver was changed after you opened it; check the new amount first',
+        );
+      }
+      return this.lowerFine(tx, voucher, newPaisa, actorId, voucher.waiverReason);
+    });
+  }
+
+  // POST /finance/vouchers/:id/fine-waiver/reject
+  async rejectWaiver(id: string, actorId?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const { voucher } = await this.lockOpen(tx, id);
+      if (voucher.waiverFineAmount == null) {
+        throw new BadRequestException('No fine waiver is waiting on this challan');
+      }
+      const updated = await tx.feeVoucher.update({
+        where: { id },
+        data: NO_WAIVER,
+      });
       await tx.auditLog.create({
         data: auditEntry({
           entity: 'FeeVoucher',
-          entityId: voucher.id,
-          action: 'apply_fine',
+          entityId: id,
+          action: 'reject_fine_waiver',
           actorId,
-          amount: paisaToAmount(finePaisa),
-          remarks: dto.remarks ?? null,
+          amount: voucher.waiverFineAmount.toString(),
+          remarks: voucher.waiverReason,
         }),
       });
-
       return updated;
     });
   }
@@ -565,31 +606,37 @@ export class VouchersService {
   async cancel(id: string, actorId?: string) {
     return this.prisma.$transaction(async (tx) => {
       const voucher = await this.lockVoucher(tx, id);
-      if (voucher.status === VoucherStatus.PAID) {
-        throw new BadRequestException('A paid challan cannot be cancelled');
+      if (
+        voucher.status !== VoucherStatus.ISSUED &&
+        voucher.status !== VoucherStatus.EXPIRED
+      ) {
+        throw new BadRequestException(
+          `A ${voucher.status.toLowerCase()} challan cannot be cancelled`,
+        );
       }
       await this.assertNoWaitingPayment(tx, id);
-      const updated = await tx.feeVoucher.update({
-        where: { id },
-        data: { status: VoucherStatus.CANCELLED },
-      });
-      await tx.auditLog.create({
-        data: auditEntry({
-          entity: 'FeeVoucher',
-          entityId: voucher.id,
-          action: 'cancel',
-          actorId,
-        }),
-      });
-      return updated;
+      return this.closeOpen(tx, voucher, VoucherStatus.CANCELLED, actorId);
     });
   }
 
-  // GET /finance/vouchers/:id/print
+  // POST /finance/vouchers/:id/print
   /** Marks the challan as printed and returns printable HTML. */
   async printHtml(id: string, actorId?: string): Promise<string> {
     const voucher = await this.prisma.feeVoucher.findUnique({ where: { id } });
     if (!voucher) throw new NotFoundException('Voucher not found');
+    if (
+      voucher.status === VoucherStatus.CANCELLED ||
+      voucher.status === VoucherStatus.REISSUED
+    ) {
+      throw new BadRequestException(
+        `A ${voucher.status.toLowerCase()} challan is no longer valid and cannot be printed`,
+      );
+    }
+    if (voucher.blocked) {
+      throw new BadRequestException(
+        'This challan is stopped for the class; reopen it before printing',
+      );
+    }
 
     const printedByName =
       actorId != null ? await this.actorName(actorId) : voucher.printedByName;
@@ -746,10 +793,7 @@ export class VouchersService {
 
   // POST /finance/vouchers/classes/issue
   async issueClass(scope: ClassIssueDto, actorId?: string) {
-    const dueDate = new Date(scope.dueDate);
-    if (Number.isNaN(dueDate.getTime())) {
-      throw new BadRequestException('dueDate is invalid');
-    }
+    const dueDate = parseDueDate(scope.dueDate, await this.expiry.startOfToday());
 
     const { recordIds } = await this.classRecordIds(scope);
     return this.issueBatch(
@@ -786,7 +830,7 @@ export class VouchersService {
     return { updated: res.count, blocked: dto.blocked };
   }
 
-  // GET /finance/vouchers/classes/print
+  // POST /finance/vouchers/classes/print
   async printClassHtml(scope: ClassScopeDto, actorId?: string) {
     const feeRecordIds = await this.classFeeRecordIds(scope);
     const vouchers = await this.prisma.feeVoucher.findMany({
@@ -801,7 +845,7 @@ export class VouchersService {
     return this.printMany(vouchers, actorId);
   }
 
-  // GET /finance/vouchers/print-student
+  // POST /finance/vouchers/print-student
   async printStudentHtml(studentId: string, actorId?: string) {
     const student = await this.prisma.student.findUnique({
       where: { id: studentId },
@@ -883,25 +927,456 @@ export class VouchersService {
   }
 
   /**
-   * Fine already owed plus what accrued since the deadline this challan
-   * missed. The plan's cap limits the sum but never lowers a fine already owed.
+   * Late fine for every day since this challan's own deadline: 100 a day is 300
+   * after three days. `today` is the institution's date, as everywhere else.
+   */
+  private accruedFine(
+    record: Pick<RecordWithDetails, 'graceDays' | 'dailyFineAmount' | 'fineCap'>,
+    voucher: { dueDate: Date },
+    today: Date,
+  ): number {
+    return computeFinePaisa({
+      dueDate: voucher.dueDate,
+      graceDays: record.graceDays,
+      dailyFineAmount: record.dailyFineAmount,
+      fineCap: record.fineCap,
+      asOf: today,
+    });
+  }
+
+  /** How much of `morePaisa` may still be added before the plan's cap. */
+  private withinCap(
+    record: Pick<RecordWithDetails, 'fineCap'>,
+    owedPaisa: number,
+    morePaisa: number,
+  ): number {
+    const room =
+      record.fineCap == null
+        ? Infinity
+        : amountToPaisa(record.fineCap) - owedPaisa;
+    return Math.max(0, Math.min(morePaisa, room));
+  }
+
+  /**
+   * Fine already owed plus the late days of the deadline this challan missed.
+   * Days that were charged before (apply fine, a payment, a waiver) are not
+   * charged again. The cap limits the sum but never lowers a fine already owed.
    */
   private withLateFine(
     record: RecordWithDetails,
-    original: { dueDate: Date },
+    original: { dueDate: Date; lateFineCharged: { toString(): string } },
     fineOwedPaisa: number,
+    today: Date,
   ): number {
-    const total =
-      fineOwedPaisa +
-      computeFinePaisa({
-        dueDate: original.dueDate,
-        graceDays: record.graceDays,
-        dailyFineAmount: record.dailyFineAmount,
-        fineCap: record.fineCap,
+    const newPaisa =
+      this.accruedFine(record, original, today) -
+      amountToPaisa(original.lateFineCharged);
+    return fineOwedPaisa + this.withinCap(record, fineOwedPaisa, newPaisa);
+  }
+
+  /** A finance officer may charge a fine but never quietly drop one. */
+  private async assertNoSilentWaiver(
+    finePaisa: number,
+    duePaisa: number,
+    actorId?: string,
+  ) {
+    if (finePaisa < duePaisa && !(await isAdmin(this.prisma, actorId))) {
+      throw new BadRequestException(
+        `A fine of ${paisaToAmount(duePaisa)} PKR is owed. To lower it, ask for a fine waiver on the challan; another person must approve it`,
+      );
+    }
+  }
+
+  private assertReissuable(voucher: { status: VoucherStatus }) {
+    if (voucher.status === VoucherStatus.PAID) {
+      throw new BadRequestException('A paid challan cannot be reissued');
+    }
+    if (voucher.status === VoucherStatus.REISSUED) {
+      throw new BadRequestException(
+        'This challan was already replaced; reissue the newest one instead',
+      );
+    }
+  }
+
+  /**
+   * An open challan that asks for the same money: the same installment, or a
+   * whole-fee challan next to an installment one.
+   */
+  private findLive(
+    tx: Prisma.TransactionClient,
+    recordId: string,
+    installmentId: string | null,
+    exceptId?: string,
+  ) {
+    return tx.feeVoucher.findFirst({
+      where: {
+        studentFeeRecordId: recordId,
+        status: { in: [VoucherStatus.ISSUED, VoucherStatus.EXPIRED] },
+        ...(installmentId && { OR: [{ installmentId }, { installmentId: null }] }),
+        ...(exceptId && { id: { not: exceptId } }),
+      },
+      select: { voucherNo: true },
+    });
+  }
+
+  /**
+   * Withdraw an open challan. The late days stay owed: closing it and issuing a
+   * fresh one must not be a way to drop a fine.
+   */
+  private async closeOpen(
+    tx: Prisma.TransactionClient,
+    voucher: Awaited<ReturnType<VouchersService['lockVoucher']>>,
+    status: 'CANCELLED' | 'REISSUED',
+    actorId?: string,
+  ) {
+    const record = voucher.studentFeeRecord;
+    const finePaisa = this.withinCap(
+      record,
+      amountToPaisa((voucher.installment ?? record).fineAmount),
+      this.accruedFine(record, voucher, await startOfInstitutionDay(tx)) -
+        amountToPaisa(voucher.lateFineCharged),
+    );
+    await changeFine(tx, record.id, voucher.installmentId, finePaisa);
+    const updated = await tx.feeVoucher.update({
+      where: { id: voucher.id },
+      data: {
+        status,
+        lateFineCharged: { increment: paisaToAmount(finePaisa) },
+        ...NO_WAIVER,
+      },
+    });
+    await tx.auditLog.create({
+      data: auditEntry({
+        entity: 'FeeVoucher',
+        entityId: voucher.id,
+        action: status === VoucherStatus.CANCELLED ? 'cancel' : 'replace',
+        actorId,
+        amount: voucher.totalAmount.toString(),
+        beforeJson: { status: voucher.status },
+        afterJson: { status, lateFineCharged: paisaToAmount(finePaisa) },
+      }),
+    });
+    return updated;
+  }
+
+  private async issueCustomLocked(
+    tx: Prisma.TransactionClient,
+    dto: IssueCustomVoucherDto,
+    p: {
+      voucherNo: string;
+      dueDate: Date;
+      bank: Awaited<ReturnType<typeof loadPaymentAccount>>;
+      actorId?: string;
+      issuedByName: string | null;
+    },
+  ) {
+    const load = () =>
+      tx.studentFeeRecord.findUnique({
+        where: { id: dto.studentFeeRecordId },
+        include: CHALLAN_RECORD_INCLUDE,
       });
-    return record.fineCap == null
-      ? total
-      : Math.max(fineOwedPaisa, Math.min(total, amountToPaisa(record.fineCap)));
+    await lockFeeRecord(tx, dto.studentFeeRecordId);
+    const before = await load();
+    if (!before) throw new NotFoundException('Fee record not found');
+    if (before.status === FeeRecordStatus.CANCELLED) {
+      throw new BadRequestException(
+        'Cannot issue a challan for a cancelled fee record',
+      );
+    }
+    const target = dto.installmentId
+      ? before.installments.find((i) => i.id === dto.installmentId)
+      : before.installments.find((i) => i.status !== InstallmentStatus.PAID);
+    if (!target) {
+      throw new BadRequestException(
+        dto.installmentId
+          ? 'Installment does not belong to this fee record'
+          : 'Nothing is due to issue a challan for',
+      );
+    }
+    if (target.status === InstallmentStatus.PAID) {
+      throw new BadRequestException('That installment is already paid');
+    }
+    // Moving money between installments could strand a waiting payment.
+    const waiting = await tx.paymentRecord.findFirst({
+      where: {
+        studentFeeRecordId: before.id,
+        status: PaymentStatus.PENDING,
+      },
+      select: { id: true },
+    });
+    if (waiting) {
+      throw new BadRequestException(
+        'A payment for this fee is waiting for approval; verify or reject it first',
+      );
+    }
+
+    const replaced = await tx.feeVoucher.findMany({
+      where: {
+        studentFeeRecordId: before.id,
+        status: { in: [VoucherStatus.ISSUED, VoucherStatus.EXPIRED] },
+        OR: [{ installmentId: target.id }, { installmentId: null }],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    });
+    for (const { id } of replaced) {
+      const voucher = await this.lockVoucher(tx, id);
+      await this.closeOpen(tx, voucher, VoucherStatus.REISSUED, p.actorId);
+    }
+
+    // The late fine of a replaced challan is part of what is owed now.
+    const owed = await tx.studentFeeRecord.findUniqueOrThrow({
+      where: { id: before.id },
+      include: { installments: { orderBy: { sequence: 'asc' } } },
+    });
+    const amountPaisa = amountToPaisa(dto.amount);
+    const outstandingPaisa = recordRemainingPaisa(owed);
+    if (amountPaisa > outstandingPaisa) {
+      throw new BadRequestException(
+        `The amount cannot be more than the outstanding dues (${paisaToAmount(outstandingPaisa)} PKR)`,
+      );
+    }
+    await planCustomInstallment(tx, owed, target.id, amountPaisa);
+
+    const record = await load();
+    const installment = record?.installments.find((i) => i.id === target.id);
+    if (!record || !installment) {
+      throw new NotFoundException('Fee record not found');
+    }
+    const balance = this.targetBalance(record, installment);
+    if (balance.amountDuePaisa + balance.fineOwedPaisa !== amountPaisa) {
+      throw new ConflictException(
+        'The installments would not add up to the amount owed; nothing was changed',
+      );
+    }
+    const voucher = await this.createChallan(tx, record, installment, {
+      ...p,
+      amountDuePaisa: balance.amountDuePaisa,
+      finePaisa: balance.fineOwedPaisa,
+      reissuedFromId: replaced[0]?.id,
+    });
+    // Challans of the installments the difference moved to follow along.
+    await syncChallans(tx, record.id, p.actorId);
+
+    const plan = (rows: RecordWithDetails['installments']) =>
+      rows.map((i) => ({
+        sequence: i.sequence,
+        amount: i.amount.toString(),
+        fine: i.fineAmount.toString(),
+        paid: i.paidAmount.toString(),
+      }));
+    await tx.auditLog.create({
+      data: auditEntry({
+        entity: 'FeeVoucher',
+        entityId: voucher.id,
+        action: 'issue_custom',
+        actorId: p.actorId,
+        amount: paisaToAmount(amountPaisa),
+        beforeJson: { installments: plan(before.installments) },
+        afterJson: {
+          voucherNo: p.voucherNo,
+          installment: installment.sequence,
+          dueDate: p.dueDate.toISOString(),
+          installments: plan(record.installments),
+        },
+        remarks: dto.reason?.trim() || null,
+      }),
+    });
+    return voucher;
+  }
+
+  /** Store a new challan together with what it prints. */
+  private createChallan(
+    tx: Prisma.TransactionClient,
+    record: RecordWithDetails,
+    installment: RecordWithDetails['installments'][number] | null,
+    p: {
+      voucherNo: string;
+      amountDuePaisa: number;
+      finePaisa: number;
+      dueDate: Date;
+      bank: Awaited<ReturnType<typeof loadPaymentAccount>>;
+      reissuedFromId?: string;
+      actorId?: string;
+      issuedByName: string | null;
+    },
+  ) {
+    const amountDue = paisaToAmount(p.amountDuePaisa);
+    const fine = paisaToAmount(p.finePaisa);
+    const total = paisaToAmount(p.amountDuePaisa + p.finePaisa);
+    const snapshot = buildChallanSnapshot(record, installment, {
+      voucherNo: p.voucherNo,
+      amountDue,
+      fine,
+      total,
+      dueDate: p.dueDate,
+      bank: p.bank,
+    });
+    return tx.feeVoucher.create({
+      data: {
+        studentFeeRecordId: record.id,
+        installmentId: installment?.id ?? null,
+        type: installment ? VoucherType.INSTALLMENT : VoucherType.FULL,
+        voucherNo: p.voucherNo,
+        amountDue,
+        fineAmount: fine,
+        totalAmount: total,
+        dueDate: p.dueDate,
+        paymentChannel: p.bank.channel,
+        bankName: p.bank.name,
+        bankBranch: p.bank.branch,
+        iban: p.bank.iban,
+        snapshotJson: snapshot as unknown as Prisma.InputJsonValue,
+        status: VoucherStatus.ISSUED,
+        ...(p.reissuedFromId && { reissuedFromId: p.reissuedFromId }),
+        issuedById: p.actorId ?? null,
+        issuedByName: p.issuedByName,
+      },
+    });
+  }
+
+  /** Lock an issued or expired challan with its fee, for a change of its fine. */
+  private async lockOpen(tx: Prisma.TransactionClient, id: string) {
+    const voucher = await this.lockVoucher(tx, id);
+    if (
+      voucher.status !== VoucherStatus.ISSUED &&
+      voucher.status !== VoucherStatus.EXPIRED
+    ) {
+      throw new BadRequestException(
+        'A fine can only be changed on an active or expired challan',
+      );
+    }
+    const { studentFeeRecord: record, installment } = voucher;
+    return { voucher, record, installment };
+  }
+
+  /** Carry out a fine waiver that has been decided. */
+  private async lowerFine(
+    tx: Prisma.TransactionClient,
+    voucher: Awaited<ReturnType<VouchersService['lockVoucher']>>,
+    newPaisa: number,
+    actorId?: string,
+    reason?: string | null,
+  ) {
+    const { id, studentFeeRecord: record, installment } = voucher;
+    const currentPaisa = amountToPaisa((installment ?? record).fineAmount);
+    this.assertWaivable(record, installment, currentPaisa, newPaisa);
+    const today = await startOfInstitutionDay(tx);
+
+    await changeFine(
+      tx,
+      record.id,
+      voucher.installmentId,
+      newPaisa - currentPaisa,
+    );
+    await tx.feeVoucher.update({
+      where: { id },
+      data: {
+        // The waived late days must not come back with the next reissue.
+        lateFineCharged: paisaToAmount(
+          Math.max(
+            amountToPaisa(voucher.lateFineCharged),
+            this.accruedFine(record, voucher, today),
+          ),
+        ),
+        ...NO_WAIVER,
+      },
+    });
+    await syncChallans(tx, record.id, actorId);
+    await this.auditFine(tx, 'approve_fine_waiver', id, {
+      actorId,
+      currentPaisa,
+      newPaisa,
+      remarks: reason,
+    });
+    return tx.feeVoucher.findUniqueOrThrow({ where: { id } });
+  }
+
+  private waiverReason(remarks?: string): string {
+    const reason = remarks?.trim();
+    if (!reason || reason.length < 5) {
+      throw new BadRequestException('Give the reason for lowering the fine');
+    }
+    return reason;
+  }
+
+  /** Only a fine that is still unpaid can be waived. */
+  private assertWaivable(
+    record: Pick<RecordWithDetails, 'installments'>,
+    installment: RecordWithDetails['installments'][number] | null,
+    currentPaisa: number,
+    newPaisa: number,
+  ) {
+    const paidFinePaisa =
+      currentPaisa -
+      unpaidFinePaisa(installment ? [installment] : record.installments);
+    if (newPaisa < paidFinePaisa) {
+      throw new BadRequestException(
+        `${paisaToAmount(paidFinePaisa)} PKR of this fine is already paid and cannot be waived`,
+      );
+    }
+    if (newPaisa >= currentPaisa) {
+      throw new ConflictException(
+        'The fine is already at or below this amount; reject the waiver',
+      );
+    }
+  }
+
+  private async requestWaiver(
+    tx: Prisma.TransactionClient,
+    voucherId: string,
+    p: {
+      record: Pick<RecordWithDetails, 'installments'>;
+      installment: RecordWithDetails['installments'][number] | null;
+      currentPaisa: number;
+      newPaisa: number;
+      reason?: string;
+      actorId?: string;
+    },
+  ) {
+    const reason = this.waiverReason(p.reason);
+    this.assertWaivable(p.record, p.installment, p.currentPaisa, p.newPaisa);
+    const updated = await tx.feeVoucher.update({
+      where: { id: voucherId },
+      data: {
+        waiverFineAmount: paisaToAmount(p.newPaisa),
+        waiverRequestedById: p.actorId ?? null,
+        waiverRequestedAt: new Date(),
+        waiverReason: reason,
+      },
+    });
+    await this.auditFine(tx, 'request_fine_waiver', voucherId, {
+      actorId: p.actorId,
+      currentPaisa: p.currentPaisa,
+      newPaisa: p.newPaisa,
+      remarks: reason,
+    });
+    return updated;
+  }
+
+  private async auditFine(
+    tx: Prisma.TransactionClient,
+    action: string,
+    voucherId: string,
+    p: {
+      actorId?: string;
+      currentPaisa: number;
+      newPaisa: number;
+      remarks?: string | null;
+    },
+  ) {
+    await tx.auditLog.create({
+      data: auditEntry({
+        entity: 'FeeVoucher',
+        entityId: voucherId,
+        action,
+        actorId: p.actorId,
+        amount: paisaToAmount(p.newPaisa),
+        beforeJson: { fineAmount: paisaToAmount(p.currentPaisa) },
+        afterJson: { fineAmount: paisaToAmount(p.newPaisa) },
+        remarks: p.remarks ?? null,
+      }),
+    });
   }
 
   /**
@@ -956,24 +1431,12 @@ export class VouchersService {
       0,
       amountToPaisa(target.paidAmount) - feePaisa,
     );
-    const newFinePaisa = fineOwedPaisa + finePaidPaisa;
-    const deltaPaisa = newFinePaisa - amountToPaisa(target.fineAmount);
-    if (deltaPaisa === 0) return;
-
-    if (installment) {
-      await tx.feeInstallment.update({
-        where: { id: installment.id },
-        data: { fineAmount: paisaToAmount(newFinePaisa) },
-      });
-    }
-    await tx.studentFeeRecord.update({
-      where: { id: record.id },
-      data: {
-        fineAmount: paisaToAmount(
-          Math.max(0, amountToPaisa(record.fineAmount) + deltaPaisa),
-        ),
-      },
-    });
+    await changeFine(
+      tx,
+      record.id,
+      installment?.id ?? null,
+      fineOwedPaisa + finePaidPaisa - amountToPaisa(target.fineAmount),
+    );
   }
 
   /** Lock the challan's fee record, then read the challan as it is now. */
@@ -1018,7 +1481,7 @@ export class VouchersService {
   private loadRecord(id: string): Promise<RecordWithDetails | null> {
     return this.prisma.studentFeeRecord.findUnique({
       where: { id },
-      include: RECORD_INCLUDE,
+      include: CHALLAN_RECORD_INCLUDE,
     });
   }
 
@@ -1113,7 +1576,7 @@ export class VouchersService {
           ],
         },
       },
-      include: RECORD_INCLUDE,
+      include: CHALLAN_RECORD_INCLUDE,
     });
   }
 
@@ -1139,6 +1602,7 @@ export class VouchersService {
       record: RecordWithDetails;
       installment: RecordWithDetails['installments'][number] | null;
       amountDuePaisa: number;
+      finePaisa: number;
     };
     const units: Unit[] = [];
 
@@ -1155,31 +1619,21 @@ export class VouchersService {
       // Only the student's current installment (the earliest unpaid one) gets
       // a challan. Issuing every installment at once floods the desk and the
       // next challan is only meaningful once the previous one is settled.
-      if (r.installmentCount > 1 && unpaid.length > 0) {
-        const next = unpaid[0];
-        if (liveKeys.has(next.id)) continue;
-        units.push({
-          record: r,
-          installment: next,
-          amountDuePaisa: Math.max(
-            0,
-            amountToPaisa(next.amount) +
-              amountToPaisa(next.fineAmount) -
-              amountToPaisa(next.paidAmount),
-          ),
-        });
-        continue;
-      }
+      // A live challan for the whole fee already covers every part of it.
+      if (liveKeys.has(`R:${r.id}`)) continue;
+      const next = r.installmentCount > 1 ? unpaid[0] : undefined;
+      if (next && liveKeys.has(next.id)) continue;
+      // Without a next installment the challan is for the whole fee, which no
+      // open installment challan may overlap.
+      if (!next && r.installments.some((i) => liveKeys.has(i.id))) continue;
 
-      const remaining =
-        amountToPaisa(r.netAmount) +
-        amountToPaisa(r.fineAmount) -
-        amountToPaisa(r.paidAmount);
-      if (remaining <= 0 || liveKeys.has(`R:${r.id}`)) continue;
+      const balance = this.targetBalance(r, next ?? null);
+      if (balance.amountDuePaisa + balance.fineOwedPaisa <= 0) continue;
       units.push({
         record: r,
-        installment: null,
-        amountDuePaisa: remaining,
+        installment: next ?? null,
+        amountDuePaisa: balance.amountDuePaisa,
+        finePaisa: balance.fineOwedPaisa,
       });
     }
 
@@ -1233,17 +1687,18 @@ export class VouchersService {
       return { issued: 0, students: 0, skipped: liveCount };
     }
 
-    const year = dueDate.getFullYear();
+    const year = dueDate.getUTCFullYear();
+    const bank = await loadPaymentAccount(tx);
     const last = await this.lastVoucherSeq(year, tx);
     const rows = units.map((u, index) => {
       const voucherNo = generateVoucherNo(year, last + 1 + index);
       const snapshot = buildChallanSnapshot(u.record, u.installment, {
         voucherNo,
         amountDue: paisaToAmount(u.amountDuePaisa),
-        fine: '0',
-        total: paisaToAmount(u.amountDuePaisa),
+        fine: paisaToAmount(u.finePaisa),
+        total: paisaToAmount(u.amountDuePaisa + u.finePaisa),
         dueDate,
-        bank: { name: null, branch: null, iban: null, channel: null },
+        bank,
       });
 
       return {
@@ -1252,13 +1707,13 @@ export class VouchersService {
         type: u.installment ? VoucherType.INSTALLMENT : VoucherType.FULL,
         voucherNo,
         amountDue: paisaToAmount(u.amountDuePaisa),
-        fineAmount: '0',
-        totalAmount: paisaToAmount(u.amountDuePaisa),
+        fineAmount: paisaToAmount(u.finePaisa),
+        totalAmount: paisaToAmount(u.amountDuePaisa + u.finePaisa),
         dueDate,
-        paymentChannel: null,
-        bankName: null,
-        bankBranch: null,
-        iban: null,
+        paymentChannel: bank.channel,
+        bankName: bank.name,
+        bankBranch: bank.branch,
+        iban: bank.iban,
         snapshotJson: snapshot as unknown as Prisma.InputJsonValue,
         status: VoucherStatus.ISSUED,
         blocked: false,
@@ -1279,7 +1734,7 @@ export class VouchersService {
         action: audit.action,
         actorId,
         amount: paisaToAmount(
-          units.reduce((sum, u) => sum + u.amountDuePaisa, 0),
+          units.reduce((sum, u) => sum + u.amountDuePaisa + u.finePaisa, 0),
         ),
         afterJson: { challans: units.length, students },
       }),

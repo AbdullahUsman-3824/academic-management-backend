@@ -22,8 +22,6 @@ import type {
   PaginatedFaculty,
   TeachingLoad,
 } from '../types/faculty.types';
-import { SystemSettingsService } from '../../../system-settings/system-settings.service';
-import { SETTING_KEYS } from '../../../system-settings/settings.registry';
 
 const normalizeUsernamePart = (value: string) =>
   value
@@ -54,7 +52,6 @@ export class FacultyService {
     private readonly prisma: PrismaService,
     private readonly userService: UserService,
     private readonly roleService: RoleService,
-    private readonly systemSettings: SystemSettingsService,
   ) {}
 
   // ==========================================
@@ -62,17 +59,10 @@ export class FacultyService {
   // ==========================================
 
   // POST /faculty
-  async create(dto: CreateFacultyDto): Promise<FacultyDetail> {
+  async create(
+    dto: CreateFacultyDto,
+  ): Promise<FacultyDetail & { temporaryPassword: string }> {
     const facultyRole = await this.roleService.findByName(ROLES.FACULTY);
-    const [defaultPassword, changePassword] = await Promise.all([
-      this.systemSettings.getValue<string>(SETTING_KEYS.facultyPassword),
-      this.systemSettings.getValue<boolean>(SETTING_KEYS.firstPasswordChange),
-    ]);
-    if (!dto.password && !defaultPassword) {
-      throw new BadRequestException(
-        'Configure a default faculty password in System Settings when no password is provided',
-      );
-    }
     return this.prisma.$transaction(async (tx) => {
       const usernameBase =
         normalizeUsernamePart(dto.username ?? '') ||
@@ -97,15 +87,11 @@ export class FacultyService {
       }
 
       // 2. Create user
-      const user = await this.userService.create(
-        {
-          username: normalizedUsername,
-          password: dto.password || defaultPassword,
-          roleId: facultyRole.id,
-          mustChangePassword: changePassword,
-        },
-        tx,
-      );
+      const { user, temporaryPassword } =
+        await this.userService.createWithTemporaryPassword(
+          { username: normalizedUsername, roleId: facultyRole.id },
+          tx,
+        );
       // 3. Create faculty
       const faculty = await tx.faculty.create({
         data: {
@@ -142,7 +128,8 @@ export class FacultyService {
         throw new BadRequestException('Failed to create faculty record');
       }
 
-      return result;
+      // Shown once, to be handed to the faculty member.
+      return { ...result, temporaryPassword };
     });
   }
 

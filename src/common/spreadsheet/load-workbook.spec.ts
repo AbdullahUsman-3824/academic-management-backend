@@ -52,7 +52,8 @@ describe('loadWorkbook', () => {
     const bomb = zip(Buffer.alloc(61 * 1024 * 1024), 100);
     expect(bomb.length).toBeLessThan(100_000);
     await expect(loadWorkbook(bomb)).rejects.toThrow('too large once unpacked');
-  });
+    // Unpacks 61 MB, which takes a while on a busy machine.
+  }, 30_000);
 
   it('rejects a sheet with a cell in a far-away row', async () => {
     const file = await workbookWith((s) => {

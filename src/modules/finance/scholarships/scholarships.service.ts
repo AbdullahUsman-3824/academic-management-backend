@@ -13,18 +13,16 @@ import {
   ScholarshipStatus,
   FeePlanStatus,
   FeeRecordStatus,
-  InstallmentStatus,
 } from '../../../generated/prisma/enums';
 import { GrantScholarshipDto } from './dto/grant-scholarship.dto';
 import { UpdateScholarshipDto } from './dto/update-scholarship.dto';
 import { QueryScholarshipsDto } from './dto/query-scholarships.dto';
+import { isAdmin } from '../common/actor.util';
 import { auditEntry } from '../common/audit.util';
 import { lockFeeRecord } from '../common/fee-record-lock.util';
-import {
-  amountToPaisa,
-  paisaToAmount,
-  splitInstallments,
-} from '../common/money.util';
+import { amountToPaisa, paisaToAmount } from '../common/money.util';
+import { changeNet, paidFeePaisa } from '../common/balance.util';
+import { syncChallans } from '../common/challan-sync.util';
 import {
   computeDiscount,
   type FeeComponentInput,
@@ -78,7 +76,7 @@ export class ScholarshipsService {
             recurring: dto.recurring ?? true,
             effectiveFromSemesterId: dto.effectiveFromSemesterId ?? null,
             effectiveUntilSemesterId: dto.effectiveUntilSemesterId ?? null,
-            // Takes effect only once a second person approves it.
+            // A finance officer's grant waits for a second person's approval.
             status: ScholarshipStatus.PENDING,
             reason: dto.reason?.trim(),
           },
@@ -92,13 +90,23 @@ export class ScholarshipsService {
             actorId,
             amount: scholarship.value.toString(),
             afterJson: {
-              type: scholarship.type,
-              scope: scholarship.scope,
-              recurring: scholarship.recurring,
+              ...this.terms(scholarship),
+              studentId: scholarship.studentId,
             },
           }),
         });
 
+        if (await isAdmin(tx, actorId)) {
+          await tx.scholarship.update({
+            where: { id: scholarship.id },
+            data: {
+              status: ScholarshipStatus.ACTIVE,
+              approvedById: actorId,
+              approvedAt: new Date(),
+            },
+          });
+          return this.putInForce(tx, scholarship.id, actorId);
+        }
         return scholarship;
       },
       { timeout: 30_000 },
@@ -164,10 +172,15 @@ export class ScholarshipsService {
       where: { id },
       select: {
         id: true,
+        title: true,
         type: true,
         value: true,
         scope: true,
         componentCode: true,
+        recurring: true,
+        effectiveFromSemesterId: true,
+        effectiveUntilSemesterId: true,
+        reason: true,
         student: { select: { batchId: true } },
       },
     });
@@ -236,6 +249,8 @@ export class ScholarshipsService {
           action: 'update',
           actorId,
           amount: scholarship.value?.toString(),
+          beforeJson: this.terms(existing),
+          afterJson: this.terms(scholarship),
         }),
       });
 
@@ -301,16 +316,22 @@ export class ScholarshipsService {
   /**
    * Activate a pending scholarship and re-price the student's open fee. The
    * audit log knows everyone who granted or edited it; none of them may
-   * approve it.
+   * approve it, unless they are an admin. `expectedUpdatedAt` is the version the approver was looking at:
+   * terms edited in the meantime are never approved unseen.
    */
-  async approve(id: string, actorId?: string) {
+  async approve(id: string, expectedUpdatedAt: string, actorId?: string) {
     return this.prisma.$transaction(
       async (tx) => {
-        await this.decide(tx, id, {
-          status: ScholarshipStatus.ACTIVE,
-          approvedById: actorId ?? null,
-          approvedAt: new Date(),
-        });
+        await this.decide(
+          tx,
+          id,
+          {
+            status: ScholarshipStatus.ACTIVE,
+            approvedById: actorId ?? null,
+            approvedAt: new Date(),
+          },
+          new Date(expectedUpdatedAt),
+        );
 
         const ownWork = actorId
           ? await tx.auditLog.findFirst({
@@ -323,38 +344,13 @@ export class ScholarshipsService {
               select: { id: true },
             })
           : null;
-        if (!actorId || ownWork) {
+        if ((!actorId || ownWork) && !(await isAdmin(tx, actorId))) {
           throw new ForbiddenException(
             'You granted or edited this scholarship, so another person must approve it',
           );
         }
 
-        const scholarship = await tx.scholarship.findUniqueOrThrow({
-          where: { id },
-          include: { student: { select: { batchId: true } } },
-        });
-        this.validateValue(scholarship.type, Number(scholarship.value));
-        await this.assertFixedWithinFee(tx, scholarship.student.batchId, {
-          type: scholarship.type,
-          value: Number(scholarship.value),
-          scope: scholarship.scope,
-          componentCode: scholarship.componentCode,
-        });
-
-        await tx.auditLog.create({
-          data: auditEntry({
-            entity: 'Scholarship',
-            entityId: id,
-            action: 'approve',
-            actorId,
-            amount: scholarship.value.toString(),
-          }),
-        });
-        const appliedTo = await this.applyToCurrentRecord(
-          tx,
-          scholarship.studentId,
-        );
-        return { ...scholarship, appliedTo };
+        return this.putInForce(tx, id, actorId);
       },
       { timeout: 30_000 },
     );
@@ -377,27 +373,127 @@ export class ScholarshipsService {
   }
 
   // POST /finance/scholarships/:id/revoke
-  async revoke(id: string, actorId?: string) {
-    const existing = await this.prisma.scholarship.findUnique({
-      where: { id },
-      select: { id: true },
-    });
-    if (!existing) throw new NotFoundException('Scholarship not found');
+  /**
+   * Take a scholarship back. One that nobody approved yet is withdrawn at once.
+   * Ending an active one raises the student's fee, so a finance officer only
+   * asks for it and a second person's revoke carries it out; an admin's takes
+   * effect at once. The open fee is then priced again without the discount.
+   */
+  async revoke(id: string, actorId?: string, reason?: string) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM "scholarships" WHERE "id" = ${id}::uuid FOR UPDATE`;
+        const existing = await tx.scholarship.findUnique({ where: { id } });
+        if (!existing) throw new NotFoundException('Scholarship not found');
+        if (
+          existing.status !== ScholarshipStatus.ACTIVE &&
+          existing.status !== ScholarshipStatus.PENDING
+        ) {
+          throw new ConflictException(
+            `This scholarship is already ${existing.status.toLowerCase()}`,
+          );
+        }
 
+        const active = existing.status === ScholarshipStatus.ACTIVE;
+        const admin = active && (await isAdmin(tx, actorId));
+        const confirmed =
+          active &&
+          existing.revokeRequestedById !== null &&
+          Boolean(actorId) &&
+          (admin || existing.revokeRequestedById !== actorId);
+
+        if (active && !confirmed) {
+          if (existing.revokeRequestedById) {
+            throw new ForbiddenException(
+              'You asked to revoke this scholarship, so another person must confirm it',
+            );
+          }
+          if (!actorId || !reason || reason.trim().length < 5) {
+            throw new BadRequestException(
+              'Give the reason for revoking this scholarship',
+            );
+          }
+        }
+        if (active && !confirmed && !admin) {
+          const requested = await tx.scholarship.update({
+            where: { id },
+            data: {
+              revokeRequestedById: actorId,
+              revokeRequestedAt: new Date(),
+              revokeReason: reason?.trim(),
+            },
+          });
+          await tx.auditLog.create({
+            data: auditEntry({
+              entity: 'Scholarship',
+              entityId: id,
+              action: 'request_revoke',
+              actorId,
+              amount: existing.value.toString(),
+              beforeJson: this.terms(existing),
+              remarks: reason?.trim(),
+            }),
+          });
+          return { ...requested, awaitingConfirmation: true, appliedTo: null };
+        }
+
+        const revoked = await tx.scholarship.update({
+          where: { id },
+          data: {
+            status: ScholarshipStatus.REVOKED,
+            ...(reason?.trim() &&
+              !existing.revokeReason && { revokeReason: reason.trim() }),
+          },
+        });
+        await tx.auditLog.create({
+          data: auditEntry({
+            entity: 'Scholarship',
+            entityId: id,
+            action: 'revoke',
+            actorId,
+            amount: existing.value.toString(),
+            beforeJson: { ...this.terms(existing), status: existing.status },
+            afterJson: { status: ScholarshipStatus.REVOKED },
+            remarks: existing.revokeReason ?? reason?.trim() ?? null,
+          }),
+        });
+        const appliedTo = active
+          ? await this.applyToCurrentRecord(tx, existing.studentId, actorId)
+          : null;
+        return { ...revoked, awaitingConfirmation: false, appliedTo };
+      },
+      { timeout: 30_000 },
+    );
+  }
+
+  // POST /finance/scholarships/:id/keep
+  /** Turn down a request to revoke; the scholarship stays as it was. */
+  async keep(id: string, actorId?: string) {
     return this.prisma.$transaction(async (tx) => {
-      const scholarship = await tx.scholarship.update({
-        where: { id },
-        data: { status: ScholarshipStatus.REVOKED },
+      const claimed = await tx.scholarship.updateMany({
+        where: {
+          id,
+          status: ScholarshipStatus.ACTIVE,
+          revokeRequestedById: { not: null },
+        },
+        data: {
+          revokeRequestedById: null,
+          revokeRequestedAt: null,
+          revokeReason: null,
+        },
       });
+      if (claimed.count !== 1) {
+        throw new ConflictException('No revocation is waiting for this scholarship');
+      }
       await tx.auditLog.create({
         data: auditEntry({
           entity: 'Scholarship',
-          entityId: scholarship.id,
-          action: 'revoke',
+          entityId: id,
+          action: 'reject_revoke',
           actorId,
         }),
       });
-      return scholarship;
+      return tx.scholarship.findUniqueOrThrow({ where: { id } });
     });
   }
 
@@ -405,14 +501,79 @@ export class ScholarshipsService {
   // PRIVATE HELPER METHODS
   // ==========================================
 
-  /** Move a scholarship out of PENDING exactly once. */
+  /** Check, log and apply a scholarship that has just become active. */
+  private async putInForce(
+    tx: Prisma.TransactionClient,
+    id: string,
+    actorId?: string,
+  ) {
+    const scholarship = await tx.scholarship.findUniqueOrThrow({
+      where: { id },
+      include: { student: { select: { batchId: true } } },
+    });
+    this.validateValue(scholarship.type, Number(scholarship.value));
+    await this.assertFixedWithinFee(tx, scholarship.student.batchId, {
+      type: scholarship.type,
+      value: Number(scholarship.value),
+      scope: scholarship.scope,
+      componentCode: scholarship.componentCode,
+    });
+
+    await tx.auditLog.create({
+      data: auditEntry({
+        entity: 'Scholarship',
+        entityId: id,
+        action: 'approve',
+        actorId,
+        amount: scholarship.value.toString(),
+        afterJson: this.terms(scholarship),
+      }),
+    });
+    const appliedTo = await this.applyToCurrentRecord(
+      tx,
+      scholarship.studentId,
+      actorId,
+      scholarship.recurring ? undefined : scholarship.id,
+    );
+    return { ...scholarship, appliedTo };
+  }
+
+  /** The terms of a scholarship as they are kept in the audit log. */
+  private terms(s: {
+    title: string;
+    type: ScholarshipType;
+    value: { toString(): string };
+    scope: ScholarshipScope;
+    componentCode: string | null;
+    recurring: boolean;
+    effectiveFromSemesterId: string | null;
+    effectiveUntilSemesterId: string | null;
+  }) {
+    return {
+      title: s.title,
+      type: s.type,
+      value: s.value.toString(),
+      scope: s.scope,
+      componentCode: s.componentCode,
+      recurring: s.recurring,
+      fromSemesterId: s.effectiveFromSemesterId,
+      untilSemesterId: s.effectiveUntilSemesterId,
+    };
+  }
+
+  /** Move a scholarship out of PENDING exactly once, in the version seen. */
   private async decide(
     tx: TxClient,
     id: string,
     data: Prisma.ScholarshipUncheckedUpdateManyInput,
+    expectedUpdatedAt?: Date,
   ) {
     const claimed = await tx.scholarship.updateMany({
-      where: { id, status: ScholarshipStatus.PENDING },
+      where: {
+        id,
+        status: ScholarshipStatus.PENDING,
+        ...(expectedUpdatedAt && { updatedAt: expectedUpdatedAt }),
+      },
       data,
     });
     if (claimed.count === 1) return;
@@ -422,7 +583,9 @@ export class ScholarshipsService {
     });
     if (!existing) throw new NotFoundException('Scholarship not found');
     throw new ConflictException(
-      `This scholarship is already ${existing.status.toLowerCase()}`,
+      existing.status === ScholarshipStatus.PENDING
+        ? 'This scholarship was changed after you opened it; check the new terms before approving'
+        : `This scholarship is already ${existing.status.toLowerCase()}`,
     );
   }
 
@@ -508,20 +671,34 @@ export class ScholarshipsService {
    * Re-compute the discount on the student's open fee record (if any) so the
    * scholarship is visible right away instead of only on the next assignment.
    * Already-paid money is never discounted away: the net amount is floored at
-   * what has been paid. Installment amounts are re-split across the still
-   * unpaid ones; paid/partial installments are left untouched.
+   * what has been paid. The rest is spread over everything still open, part-paid
+   * installments included, so the plan always adds up to the new fee.
+   *
+   * `oneTimeId` is a non-recurring grant being approved right now: it is spent
+   * on this fee record. Without an open fee it waits for the next assignment.
    */
-  private async applyToCurrentRecord(tx: TxClient, studentId: string) {
+  private async applyToCurrentRecord(
+    tx: TxClient,
+    studentId: string,
+    actorId?: string,
+    oneTimeId?: string,
+  ) {
     const open = await tx.studentFeeRecord.findFirst({
       where: {
         studentId,
-        status: {
-          in: [
-            FeeRecordStatus.PENDING,
-            FeeRecordStatus.PARTIAL,
-            FeeRecordStatus.OVERDUE,
-          ],
-        },
+        OR: [
+          {
+            status: {
+              in: [
+                FeeRecordStatus.PENDING,
+                FeeRecordStatus.PARTIAL,
+                FeeRecordStatus.OVERDUE,
+              ],
+            },
+          },
+          // Settled by a discount alone: revoking it brings the debt back.
+          { status: FeeRecordStatus.PAID, paidAmount: 0 },
+        ],
       },
       orderBy: { createdAt: 'desc' },
       select: { id: true },
@@ -543,7 +720,15 @@ export class ScholarshipsService {
 
     const semesterNumber = record.studentAcademicRecord?.semester?.number;
     const scholarships = await tx.scholarship.findMany({
-      where: { studentId, status: ScholarshipStatus.ACTIVE, recurring: true },
+      where: {
+        studentId,
+        status: ScholarshipStatus.ACTIVE,
+        OR: [
+          { recurring: true },
+          { appliedRecordId: open.id },
+          ...(oneTimeId ? [{ id: oneTimeId }] : []),
+        ],
+      },
       select: {
         id: true,
         title: true,
@@ -564,7 +749,6 @@ export class ScholarshipsService {
     });
 
     const totalPaisa = amountToPaisa(record.totalAmount);
-    const paidPaisa = amountToPaisa(record.paidAmount);
     const components = (record.componentsSnapshot ??
       null) as FeeComponentInput[] | null;
 
@@ -581,43 +765,40 @@ export class ScholarshipsService {
       })),
     );
 
-    const newNetPaisa = Math.max(netPaisa, paidPaisa);
-    const newDiscountPaisa = totalPaisa - newNetPaisa;
+    const newNetPaisa = Math.max(netPaisa, paidFeePaisa(record));
+    const newDiscountPaisa = Math.max(0, totalPaisa - newNetPaisa);
 
-    const nextStatus =
-      newNetPaisa <= paidPaisa
-        ? FeeRecordStatus.PAID
-        : record.status === FeeRecordStatus.OVERDUE
-          ? FeeRecordStatus.OVERDUE
-          : paidPaisa > 0
-            ? FeeRecordStatus.PARTIAL
-            : FeeRecordStatus.PENDING;
-
-    await tx.studentFeeRecord.update({
-      where: { id: record.id },
-      data: {
-        discountAmount: paisaToAmount(newDiscountPaisa),
-        netAmount: paisaToAmount(newNetPaisa),
-        scholarshipSnapshot: applied as unknown as Prisma.InputJsonValue,
-        status: nextStatus,
-      },
-    });
-
-    const pending = record.installments.filter(
-      (i) =>
-        i.status === InstallmentStatus.PENDING ||
-        i.status === InstallmentStatus.OVERDUE,
-    );
-    const remainingPaisa = Math.max(0, newNetPaisa - paidPaisa);
-    if (pending.length > 0) {
-      const parts = splitInstallments(remainingPaisa, pending.length);
-      for (const [index, inst] of pending.entries()) {
-        await tx.feeInstallment.update({
-          where: { id: inst.id },
-          data: { amount: paisaToAmount(parts[index]) },
-        });
-      }
+    if (oneTimeId && applied.some((a) => a.scholarshipId === oneTimeId)) {
+      await tx.scholarship.update({
+        where: { id: oneTimeId },
+        data: { appliedRecordId: record.id },
+      });
     }
+
+    const saved = await changeNet(tx, record.id, newNetPaisa, {
+      discountAmount: paisaToAmount(newDiscountPaisa),
+      scholarshipSnapshot: applied as unknown as Prisma.InputJsonValue,
+    });
+    await syncChallans(tx, record.id, actorId);
+    await tx.auditLog.create({
+      data: auditEntry({
+        entity: 'StudentFeeRecord',
+        entityId: record.id,
+        action: 'reprice',
+        actorId,
+        amount: paisaToAmount(newNetPaisa),
+        beforeJson: {
+          netAmount: record.netAmount.toString(),
+          discountAmount: record.discountAmount.toString(),
+          status: record.status,
+        },
+        afterJson: {
+          netAmount: paisaToAmount(newNetPaisa),
+          discountAmount: paisaToAmount(newDiscountPaisa),
+          status: saved.status,
+        },
+      }),
+    });
 
     return {
       recordId: record.id,
@@ -625,7 +806,7 @@ export class ScholarshipsService {
       previousNet: record.netAmount.toString(),
       netAmount: paisaToAmount(newNetPaisa),
       discountAmount: paisaToAmount(newDiscountPaisa),
-      status: nextStatus,
+      status: saved.status,
     };
   }
 }

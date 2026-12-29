@@ -21,7 +21,7 @@ export class SplitInstallmentsDto {
 
   @IsOptional()
   @IsArray()
-  @IsNumber({}, { each: true })
+  @IsNumber({ maxDecimalPlaces: 2 }, { each: true })
   @Min(0, { each: true })
   @Max(9_999_999_999.99, { each: true })
   @ArrayMaxSize(3)

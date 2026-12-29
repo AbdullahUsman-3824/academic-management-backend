@@ -122,7 +122,7 @@ export class CreateStudentDto {
   scholarshipType?: ScholarshipType;
 
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(9_999_999_999.99)
   scholarshipValue?: number;

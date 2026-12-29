@@ -2,7 +2,6 @@ import { NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../../database/prisma.service';
 import { StudentAcademicRecordService } from '../../../academic/services/student-academic-record.service';
 import { RoleService } from '../../../user/role/role.service';
-import { UserService } from '../../../user/user.service';
 import { SystemSettingsService } from '../../../system-settings/system-settings.service';
 import { StudentsService } from './students.service';
 
@@ -22,10 +21,9 @@ function buildService(overrides: {
   };
   const service = new StudentsService(
     prisma as unknown as PrismaService,
-    {} as unknown as UserService,
+    {} as unknown as SystemSettingsService,
     {} as unknown as RoleService,
     {} as unknown as StudentAcademicRecordService,
-    {} as unknown as SystemSettingsService,
   );
   return { service, prisma };
 }
@@ -44,7 +42,12 @@ describe('StudentsService', () => {
             }),
         ),
       },
-      user: { findUnique: jest.fn().mockResolvedValue(null) },
+      user: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn((_args: { data: Record<string, unknown> }) =>
+          Promise.resolve({ id: 'user-1' }),
+        ),
+      },
     };
     const prisma = {
       $transaction: jest.fn(
@@ -55,20 +58,14 @@ describe('StudentsService', () => {
     const service = new StudentsService(
       prisma as unknown as PrismaService,
       {
-        create: jest.fn().mockResolvedValue({ id: 'user-1' }),
-      } as unknown as UserService,
+        studentPasswordHash: jest.fn().mockResolvedValue('default-hash'),
+      } as unknown as SystemSettingsService,
       {
         findByName: jest.fn().mockResolvedValue({ id: 'role-1' }),
       } as unknown as RoleService,
       {
         createRecord: jest.fn().mockResolvedValue(undefined),
       } as unknown as StudentAcademicRecordService,
-      {
-        getValue: jest
-          .fn()
-          .mockResolvedValueOnce('temporary-password')
-          .mockResolvedValueOnce(true),
-      } as unknown as SystemSettingsService,
     );
 
     await service.create({
@@ -83,6 +80,13 @@ describe('StudentsService', () => {
       city: 'nEW yORK',
     });
 
+    // Starts on the shared default and has to replace it at the first login.
+    expect(tx.user.create.mock.calls[0][0].data).toEqual({
+      username: '2026-cs-001',
+      roleId: 'role-1',
+      passwordHash: 'default-hash',
+      mustChangePassword: true,
+    });
     expect(tx.student.create.mock.calls[0][0].data).toMatchObject({
       firstName: 'John',
       middleName: 'Mary-Jane',
@@ -110,10 +114,9 @@ describe('StudentsService', () => {
     };
     const service = new StudentsService(
       prisma as unknown as PrismaService,
-      {} as unknown as UserService,
+      {} as unknown as SystemSettingsService,
       {} as unknown as RoleService,
       {} as unknown as StudentAcademicRecordService,
-      {} as unknown as SystemSettingsService,
     );
 
     await expect(service.listOptions()).resolves.toEqual([

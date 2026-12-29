@@ -97,7 +97,8 @@ export class FacultyController {
   )
   async getMyTeachingLoad(
     @CurrentUser() user: SafeUser,
-    @Query('academicSessionId') academicSessionId?: string,
+    @Query('academicSessionId', new ParseUUIDPipe({ optional: true }))
+    academicSessionId?: string,
   ) {
     const faculty = await this.facultyService.findByUserId(user.id);
     const data = await this.facultyService.getTeachingLoad(
@@ -148,7 +149,8 @@ export class FacultyController {
   @RequirePermissions(PERMISSIONS.FACULTY_READ)
   async getTeachingLoad(
     @Param('id', ParseUUIDPipe) id: string,
-    @Query('academicSessionId') academicSessionId?: string,
+    @Query('academicSessionId', new ParseUUIDPipe({ optional: true }))
+    academicSessionId?: string,
   ) {
     const data = await this.facultyService.getTeachingLoad(
       id,

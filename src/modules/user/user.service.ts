@@ -15,9 +15,16 @@ import { USER_STATUS } from '../../common/constants/user-status';
 import { ROLES } from '../../common/constants/roles';
 import { SystemSettingsService } from '../system-settings/system-settings.service';
 import { SETTING_KEYS } from '../system-settings/settings.registry';
+import { auditEntry } from '../finance/common/audit.util';
+import {
+  generateTemporaryPassword,
+  hashTemporaryPassword,
+} from '../../common/security/passwords';
 
 @Injectable()
 export class UserService {
+  private unknownUserHash?: Promise<string>;
+
   constructor(private readonly prisma: PrismaService, private readonly settings: SystemSettingsService) {}
 
   // ==========================================
@@ -31,15 +38,13 @@ export class UserService {
    */
   async create(
     data: CreateUserDto & { mustChangePassword?: boolean },
-    tx?: Prisma.TransactionClient,
+    actorId?: string,
   ): Promise<SafeUser> {
-    const minimumLength = await this.settings.getValue<number>(SETTING_KEYS.passwordLength, tx ?? this.prisma);
+    const minimumLength = await this.settings.getValue<number>(SETTING_KEYS.passwordLength);
     if (data.password.length < minimumLength) {
       throw new BadRequestException(`Passwords must be at least ${minimumLength} characters long`);
     }
-    const client = tx ?? this.prisma;
-
-    const existing = await client.user.findUnique({
+    const existing = await this.prisma.user.findUnique({
       where: { username: data.username },
     });
 
@@ -49,24 +54,30 @@ export class UserService {
       );
     }
 
-    // The student and faculty flows pass their transaction and a fixed role, so
-    // only the public endpoint can ask for an admin account.
-    if (!tx) {
-      const role = await client.role.findUnique({ where: { id: data.roleId } });
-      if (role?.name === ROLES.ADMIN) {
-        throw new ForbiddenException(
-          'Admin accounts can only be created by the developer',
-        );
-      }
+    const role = await this.prisma.role.findUnique({
+      where: { id: data.roleId },
+    });
+    if (role?.name === ROLES.ADMIN) {
+      throw new ForbiddenException(
+        'Admin accounts can only be created by the developer',
+      );
     }
 
     const { password: _password, ...rest } = data;
     const passwordHash = await argon2.hash(data.password);
-    const mustChangePassword = data.mustChangePassword ?? await this.settings.getValue<boolean>(SETTING_KEYS.firstPasswordChange, client);
+    const mustChangePassword = data.mustChangePassword ?? await this.settings.getValue<boolean>(SETTING_KEYS.firstPasswordChange);
 
-    return client.user.create({
-      data: { ...rest, mustChangePassword, passwordHash },
-      omit: { passwordHash: true },
+    return this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({
+        data: { ...rest, mustChangePassword, passwordHash },
+        omit: { passwordHash: true },
+      });
+      await this.audit(tx, 'create', user, actorId, undefined, {
+        username: user.username,
+        role: role?.name ?? null,
+        status: user.status,
+      });
+      return user;
     });
   }
 
@@ -94,7 +105,11 @@ export class UserService {
   }
 
   // PATCH /users/:id
-  async update(id: string, data: UpdateUserDto): Promise<SafeUser> {
+  async update(
+    id: string,
+    data: UpdateUserDto,
+    actorId?: string,
+  ): Promise<SafeUser> {
     const existing = await this.prisma.user.findUnique({
       where: { id },
       include: { role: { select: { name: true } } },
@@ -116,20 +131,36 @@ export class UserService {
       await this.ensureAnotherActiveAdminExists(id);
     }
 
-    const { password, ...rest } = data;
-    if (password && password.length < await this.settings.getValue<number>(SETTING_KEYS.passwordLength)) {
-      throw new BadRequestException(`Passwords must be at least ${await this.settings.getValue<number>(SETTING_KEYS.passwordLength)} characters long`);
-    }
-
-    const updateData: Prisma.UserUncheckedUpdateInput = {
-      ...rest,
-      ...(password ? { passwordHash: await argon2.hash(password) } : {}),
-    };
-
-    return this.prisma.user.update({
-      where: { id },
-      data: updateData,
-      omit: { passwordHash: true },
+    return this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.update({
+        where: { id },
+        data: {
+          ...data,
+          // New rights or a closed account end the sessions that are open.
+          ...(((newRole && newRole.id !== existing.roleId) ||
+            (data.status && data.status !== existing.status)) && {
+            sessionVersion: { increment: 1 },
+          }),
+        },
+        omit: { passwordHash: true },
+      });
+      await this.audit(
+        tx,
+        'update',
+        user,
+        actorId,
+        {
+          username: existing.username,
+          role: existing.role.name,
+          status: existing.status,
+        },
+        {
+          username: user.username,
+          role: newRole?.name ?? existing.role.name,
+          status: user.status,
+        },
+      );
+      return user;
     });
   }
 
@@ -139,15 +170,19 @@ export class UserService {
    *
    * Finance operators are interchangeable — one issues a challan, another
    * records a payment, a third sets a due date — and the college, not the
-   * individual, owns that work. So an account is always deletable and nothing
-   * it did is lost or blocked:
+   * individual, owns that work. So an account is deletable and nothing it did
+   * is lost:
    *  - every voucher/payment/audit/approval row stays in the database;
    *  - the operator's username is snapshotted as text onto the challans and
    *    payments they handled, so the money trail still says who did it after
    *    the login is gone (the user FK itself is cleared);
+   *  - the audit log keeps the name and id of whoever acted, unchanged;
    *  - the deletion is written to the audit trail by the acting admin.
    *
-   * Two safety rails remain: nobody deletes the account they are signed in on,
+   * Work still waiting for a second person has to be decided first: once its
+   * author is gone, nothing could stop them approving it from a new account.
+   *
+   * Two more safety rails: nobody deletes the account they are signed in on,
    * and the last admin account cannot be removed (that would lock everyone out
    * of the portal).
    */
@@ -194,6 +229,8 @@ export class UserService {
       );
     }
 
+    await this.ensureNothingAwaitsDecision(id, user.username);
+
     return this.prisma.$transaction(
       async (tx) => {
         // One statement per table: keep the operator's name on the money trail
@@ -211,10 +248,6 @@ export class UserService {
         await tx.paymentRecord.updateMany({
           where: { receivedById: id },
           data: { receivedById: null, receivedByName: user.username },
-        });
-        await tx.auditLog.updateMany({
-          where: { actorId: id },
-          data: { actorId: null },
         });
         await tx.scholarship.updateMany({
           where: { approvedById: id },
@@ -262,7 +295,7 @@ export class UserService {
   }
 
   // PATCH /users/:id/deactivate
-  async deactivate(id: string): Promise<SafeUser> {
+  async deactivate(id: string, actorId?: string): Promise<SafeUser> {
     const existing = await this.prisma.user.findUnique({
       where: { id },
       include: { role: { select: { name: true } } },
@@ -275,27 +308,43 @@ export class UserService {
       await this.ensureAnotherActiveAdminExists(id);
     }
 
-    return this.prisma.user.update({
-      where: { id },
-      data: { status: USER_STATUS.INACTIVE },
-      omit: { passwordHash: true },
-    });
+    return this.setStatus(id, existing.status, USER_STATUS.INACTIVE, actorId);
   }
 
   // PATCH /users/:id/activate
-  async activate(id: string): Promise<SafeUser> {
-    await this.findById(id);
-
-    return this.prisma.user.update({
-      where: { id },
-      data: { status: USER_STATUS.ACTIVE },
-      omit: { passwordHash: true },
-    });
+  async activate(id: string, actorId?: string): Promise<SafeUser> {
+    const existing = await this.findById(id);
+    return this.setStatus(id, existing.status, USER_STATUS.ACTIVE, actorId);
   }
 
   // ==========================================
   // CROSS-MODULE METHODS
   // ==========================================
+
+  /**
+   * Create the login of a faculty member inside the caller's
+   * transaction. The password is random, returned only here so it can be handed
+   * over once, and has to be replaced at the first sign-in.
+   */
+  async createWithTemporaryPassword(
+    data: { username: string; roleId: string },
+    tx: Prisma.TransactionClient,
+  ): Promise<{ user: SafeUser; temporaryPassword: string }> {
+    const minimumLength = await this.settings.getValue<number>(
+      SETTING_KEYS.passwordLength,
+      tx,
+    );
+    const temporaryPassword = generateTemporaryPassword(minimumLength);
+    const user = await tx.user.create({
+      data: {
+        ...data,
+        passwordHash: await hashTemporaryPassword(temporaryPassword),
+        mustChangePassword: true,
+      },
+      omit: { passwordHash: true },
+    });
+    return { user, temporaryPassword };
+  }
 
   async findForAuthentication(id: string): Promise<SafeUser> {
     const user = await this.prisma.user.findUnique({
@@ -307,6 +356,7 @@ export class UserService {
         status: true,
         lastLoginAt: true,
         mustChangePassword: true,
+        sessionVersion: true,
         createdAt: true,
         updatedAt: true,
         student: { select: { status: true } },
@@ -325,17 +375,118 @@ export class UserService {
     return safeUser;
   }
 
+  /**
+   * Usernames made from registration numbers are stored in lower case, but
+   * people type them as printed on their card. An exact match always wins.
+   */
   async findByUsername(username: string): Promise<User | null> {
-    return this.prisma.user.findUnique({ where: { username } });
+    const users = await this.prisma.user.findMany({
+      where: { username: { in: [username, username.trim().toLowerCase()] } },
+    });
+    return users.find((user) => user.username === username) ?? users[0] ?? null;
   }
 
-  async verifyPassword(user: User, plainPassword: string): Promise<boolean> {
-    return argon2.verify(user.passwordHash, plainPassword);
+  /** Without an account the same work is done, so timing tells nothing. */
+  async verifyPassword(
+    user: User | null,
+    plainPassword: string,
+  ): Promise<boolean> {
+    this.unknownUserHash ??= argon2.hash(generateTemporaryPassword());
+    const hash = user?.passwordHash ?? (await this.unknownUserHash);
+    const matches = await argon2.verify(hash, plainPassword);
+    return user !== null && matches;
   }
 
   // ==========================================
   // PRIVATE HELPER METHODS
   // ==========================================
+
+  private async audit(
+    tx: Prisma.TransactionClient,
+    action: string,
+    user: { id: string; username: string },
+    actorId?: string,
+    beforeJson?: unknown,
+    afterJson?: unknown,
+  ) {
+    await tx.auditLog.create({
+      data: auditEntry({
+        entity: 'User',
+        entityId: user.id,
+        action,
+        actorId,
+        beforeJson,
+        afterJson,
+        remarks: `Account "${user.username}"`,
+      }),
+    });
+  }
+
+  private async setStatus(
+    id: string,
+    from: string,
+    to: string,
+    actorId?: string,
+  ): Promise<SafeUser> {
+    return this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.update({
+        where: { id },
+        data: { status: to, sessionVersion: { increment: 1 } },
+        omit: { passwordHash: true },
+      });
+      await this.audit(
+        tx,
+        to === USER_STATUS.ACTIVE ? 'activate' : 'deactivate',
+        user,
+        actorId,
+        { status: from },
+        { status: to },
+      );
+      return user;
+    });
+  }
+
+  private async ensureNothingAwaitsDecision(id: string, username: string) {
+    const [payments, plans, waivers, revocations, pendingScholarships] =
+      await Promise.all([
+        this.prisma.paymentRecord.count({
+          where: { receivedById: id, status: 'PENDING' },
+        }),
+        this.prisma.batchFeePlan.count({
+          where: { proposedById: id, status: 'DRAFT' },
+        }),
+        this.prisma.feeVoucher.count({ where: { waiverRequestedById: id } }),
+        this.prisma.scholarship.count({
+          where: { revokeRequestedById: id, status: 'ACTIVE' },
+        }),
+        this.prisma.scholarship.findMany({
+          where: { status: 'PENDING' },
+          select: { id: true },
+        }),
+      ]);
+    const scholarships =
+      pendingScholarships.length === 0
+        ? 0
+        : await this.prisma.auditLog.count({
+            where: {
+              entity: 'Scholarship',
+              entityId: { in: pendingScholarships.map((s) => s.id) },
+              actorId: id,
+            },
+          });
+    const waiting = [
+      [payments, 'payments'],
+      [plans, 'fee structure drafts'],
+      [waivers, 'fine waivers'],
+      [scholarships, 'scholarships'],
+      [revocations, 'scholarship revocations'],
+    ].filter(([count]) => (count as number) > 0);
+    if (waiting.length > 0) {
+      throw new ConflictException(
+        `"${username}" has ${waiting.map(([, name]) => name).join(', ')} waiting for approval. Decide on them first, or deactivate the account instead.`,
+      );
+    }
+  }
 
   /**
    * Admin logins belong to the developer (`npm run admin:credentials`). A role
@@ -349,8 +500,7 @@ export class UserService {
   ) {
     const isAdmin = existing.role.name === ROLES.ADMIN;
     const changesLogin =
-      Boolean(data.password) ||
-      (data.username !== undefined && data.username !== existing.username);
+      data.username !== undefined && data.username !== existing.username;
     const changesRole =
       data.roleId !== undefined && data.roleId !== existing.roleId;
 

@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma } from '../../../generated/prisma/client';
@@ -33,6 +34,14 @@ import {
 } from '../common/structure.util';
 import { auditEntry } from '../common/audit.util';
 import { lockFeeRecord } from '../common/fee-record-lock.util';
+import {
+  deriveInstallmentStatus,
+  deriveRecordStatus,
+  installmentRemainingPaisa,
+  recordRemainingPaisa,
+} from '../common/balance.util';
+import { syncChallans } from '../common/challan-sync.util';
+import { parseDueDate } from '../common/voucher.util';
 import { startOfInstitutionDay } from '../../system-settings/institution-config.util';
 import { VouchersService } from '../vouchers/vouchers.service';
 
@@ -451,12 +460,15 @@ export class FeeRecordsService {
     const studentIds = [...new Set(records.map((r) => r.studentId))];
     let voucherDueDate: Date | null = null;
     if (dto.generateVouchers) {
-      voucherDueDate = dto.voucherDueDate ? new Date(dto.voucherDueDate) : null;
-      if (!voucherDueDate || Number.isNaN(voucherDueDate.getTime())) {
+      if (!dto.voucherDueDate) {
         throw new BadRequestException(
           'A due date is required to generate challans',
         );
       }
+      voucherDueDate = parseDueDate(
+        dto.voucherDueDate,
+        await startOfInstitutionDay(this.prisma),
+      );
     }
 
     const [scholarships, existing] = await Promise.all([
@@ -464,10 +476,12 @@ export class FeeRecordsService {
         where: {
           studentId: { in: studentIds },
           status: 'ACTIVE',
-          recurring: true,
+          // A one-time grant counts until some fee record has used it.
+          OR: [{ recurring: true }, { appliedRecordId: null }],
         },
         select: {
           id: true,
+          recurring: true,
           studentId: true,
           title: true,
           type: true,
@@ -502,7 +516,7 @@ export class FeeRecordsService {
     const skipped: Array<{ studentAcademicRecordId: string; reason: string }> =
       [];
 
-    await this.prisma.$transaction(
+    const assign = this.prisma.$transaction(
       async (tx) => {
         for (const record of records) {
           const batchId = record.section?.batchId ?? record.student.batchId;
@@ -584,11 +598,12 @@ export class FeeRecordsService {
               scholarshipSnapshot: applied.length
                 ? (applied as unknown as Prisma.InputJsonValue)
                 : undefined,
-              status: FeeRecordStatus.PENDING,
+              status: deriveRecordStatus(0, netPaisa),
               installments: {
                 create: parts.map((p, i) => ({
                   sequence: i + 1,
                   amount: paisaToAmount(p),
+                  status: deriveInstallmentStatus(0, p),
                 })),
               },
             },
@@ -600,6 +615,28 @@ export class FeeRecordsService {
               installments: { select: { id: true } },
             },
           });
+
+          const oneTimeIds = (scholarshipsByStudent.get(record.studentId) ?? [])
+            .filter(
+              (s) =>
+                !s.recurring && applied.some((a) => a.scholarshipId === s.id),
+            )
+            .map((s) => s.id);
+          if (oneTimeIds.length > 0) {
+            const used = await tx.scholarship.updateMany({
+              where: {
+                id: { in: oneTimeIds },
+                status: 'ACTIVE',
+                appliedRecordId: null,
+              },
+              data: { appliedRecordId: feeRecord.id },
+            });
+            if (used.count !== oneTimeIds.length) {
+              throw new ConflictException(
+                'A scholarship changed while the fees were being assigned; try again',
+              );
+            }
+          }
 
           await tx.auditLog.create({
             data: auditEntry({
@@ -629,6 +666,20 @@ export class FeeRecordsService {
       },
       { timeout: 60_000 },
     );
+    try {
+      await assign;
+    } catch (e) {
+      // Someone else assigned the same students a moment earlier.
+      if (
+        e instanceof Prisma.PrismaClientKnownRequestError &&
+        e.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          'These fees are being assigned by another request; refresh to see the result',
+        );
+      }
+      throw e;
+    }
 
     let vouchersIssued = 0;
     let voucherError: string | null = null;
@@ -1027,20 +1078,19 @@ export class FeeRecordsService {
           );
         }
 
-        const payablePaisa =
-          amountToPaisa(record.netAmount) + amountToPaisa(record.fineAmount);
-        const paidPaisa = amountToPaisa(record.paidAmount);
-        const outstandingPaisa = Math.max(0, payablePaisa - paidPaisa);
+        const outstandingPaisa = recordRemainingPaisa(record);
         if (outstandingPaisa <= 0) {
           throw new BadRequestException(
             'Nothing is left to split — this fee is already paid.',
           );
         }
 
-        const frozen = record.installments.filter(
-          (i) =>
-            amountToPaisa(i.paidAmount) > 0 || i.status === InstallmentStatus.PAID,
-        );
+        // Installments that hold money are kept wherever they are in the plan;
+        // only untouched ones may be re-planned or removed.
+        const holdsMoney = (i: (typeof record.installments)[number]) =>
+          amountToPaisa(i.paidAmount) > 0;
+        const frozen = record.installments.filter(holdsMoney);
+        const open = record.installments.filter((i) => !holdsMoney(i));
         const freeSlots = dto.count - frozen.length;
         if (freeSlots <= 0) {
           throw new BadRequestException(
@@ -1048,21 +1098,14 @@ export class FeeRecordsService {
           );
         }
 
-        const frozenRemainingPaisa = frozen.reduce(
-          (sum, i) =>
-            sum +
-            Math.max(
-              0,
-              amountToPaisa(i.amount) +
-                amountToPaisa(i.fineAmount) -
-                amountToPaisa(i.paidAmount),
-            ),
-          0,
-        );
-        const toAllocatePaisa = Math.max(
-          0,
-          outstandingPaisa - frozenRemainingPaisa,
-        );
+        const toAllocatePaisa =
+          outstandingPaisa -
+          frozen.reduce((sum, i) => sum + installmentRemainingPaisa(i), 0);
+        if (toAllocatePaisa <= 0) {
+          throw new BadRequestException(
+            'Everything still owed belongs to an installment that is partly paid; settle that one first.',
+          );
+        }
 
         let parts: number[];
         if (dto.amounts?.length) {
@@ -1078,25 +1121,62 @@ export class FeeRecordsService {
           }
           parts = dto.amounts.map((a) => amountToPaisa(a));
           const sum = parts.reduce((a, b) => a + b, 0);
-          if (sum !== outstandingPaisa) {
+          if (sum !== toAllocatePaisa) {
             throw new BadRequestException(
               `The installments must add up to the outstanding fee (PKR ${paisaToAmount(
-                outstandingPaisa,
+                toAllocatePaisa,
               )}), not PKR ${paisaToAmount(sum)}.`,
             );
           }
         } else {
-          parts = [
-            ...frozen.map((i) => amountToPaisa(i.amount)),
-            ...splitInstallmentsWhole(toAllocatePaisa, freeSlots),
-          ];
+          parts = splitInstallmentsWhole(toAllocatePaisa, freeSlots);
+        }
+        if (parts.some((p) => p <= 0)) {
+          throw new BadRequestException(
+            'Every installment must be greater than zero.',
+          );
         }
 
-        const kept = record.installments.slice(0, dto.count);
-        const dropped = record.installments.slice(dto.count);
+        const reused = open.slice(0, freeSlots);
+        const dropped = open.slice(freeSlots);
+        const droppedIds = dropped.map((d) => d.id);
 
-        if (dropped.length > 0) {
-          const droppedIds = dropped.map((d) => d.id);
+        // Challans of the old plan are void: those of removed installments,
+        // and one for the whole fee, which the parts now replace.
+        const obsolete = await tx.feeVoucher.findMany({
+          where: {
+            studentFeeRecordId: recordId,
+            status: { in: [VoucherStatus.ISSUED, VoucherStatus.EXPIRED] },
+            OR: [{ installmentId: null }, { installmentId: { in: droppedIds } }],
+          },
+          select: { id: true, voucherNo: true, status: true },
+        });
+        for (const v of obsolete) {
+          await tx.feeVoucher.update({
+            where: { id: v.id },
+            data: {
+              status: VoucherStatus.CANCELLED,
+              waiverFineAmount: null,
+              waiverRequestedById: null,
+              waiverRequestedAt: null,
+              waiverReason: null,
+            },
+          });
+          await tx.auditLog.create({
+            data: auditEntry({
+              entity: 'FeeVoucher',
+              entityId: v.id,
+              action: 'cancel',
+              actorId,
+              beforeJson: { voucherNo: v.voucherNo, status: v.status },
+              afterJson: { status: VoucherStatus.CANCELLED },
+              remarks: 'Replaced by a new installment plan',
+            }),
+          });
+        }
+
+        if (droppedIds.length > 0) {
+          // Only rejected or reversed payments can still point here.
           await tx.paymentRecord.updateMany({
             where: { installmentId: { in: droppedIds } },
             data: { installmentId: null },
@@ -1110,41 +1190,67 @@ export class FeeRecordsService {
           });
         }
 
-        for (let index = 0; index < dto.count; index++) {
-          const amountPaisa = parts[index];
-          const amount = paisaToAmount(amountPaisa);
-          const row = kept[index];
+        // Each part covers fee and fine together. The fine goes to the earliest
+        // parts, so fee and fine still add up to the record separately.
+        let finePaisa = Math.min(
+          toAllocatePaisa,
+          Math.max(
+            0,
+            amountToPaisa(record.fineAmount) -
+              frozen.reduce((sum, i) => sum + amountToPaisa(i.fineAmount), 0),
+          ),
+        );
+        const shares = parts.map((part) => {
+          const fine = Math.min(part, finePaisa);
+          finePaisa -= fine;
+          return {
+            amount: paisaToAmount(part - fine),
+            fineAmount: paisaToAmount(fine),
+            status: InstallmentStatus.PENDING,
+          };
+        });
 
-          if (row) {
-            const rowPaidPaisa = amountToPaisa(row.paidAmount);
-            await tx.feeInstallment.update({
-              where: { id: row.id },
-              data: {
-                amount,
-                status:
-                  rowPaidPaisa >= amountPaisa
-                    ? InstallmentStatus.PAID
-                    : rowPaidPaisa > 0
-                      ? InstallmentStatus.PARTIAL
-                      : InstallmentStatus.PENDING,
-              },
-            });
-          } else {
-            await tx.feeInstallment.create({
-              data: {
-                studentFeeRecordId: record.id,
-                sequence: index + 1,
-                amount,
-                status: InstallmentStatus.PENDING,
-              },
-            });
-          }
+        // Renumber from 1 without gaps; ascending order never collides.
+        const kept = [...frozen, ...reused].sort(
+          (a, b) => a.sequence - b.sequence,
+        );
+        for (const [index, row] of kept.entries()) {
+          const share = holdsMoney(row) ? undefined : shares[reused.indexOf(row)];
+          await tx.feeInstallment.update({
+            where: { id: row.id },
+            data: { sequence: index + 1, ...share },
+          });
+        }
+        for (const [index, share] of shares.slice(reused.length).entries()) {
+          await tx.feeInstallment.create({
+            data: {
+              studentFeeRecordId: record.id,
+              sequence: kept.length + index + 1,
+              ...share,
+            },
+          });
         }
 
         await tx.studentFeeRecord.update({
           where: { id: record.id },
           data: { installmentCount: dto.count },
         });
+
+        // The plan must describe exactly the debt it replaces.
+        const planned = await tx.feeInstallment.findMany({
+          where: { studentFeeRecordId: record.id },
+          orderBy: { sequence: 'asc' },
+        });
+        const plannedPaisa = planned.reduce(
+          (sum, i) => sum + installmentRemainingPaisa(i),
+          0,
+        );
+        if (plannedPaisa !== outstandingPaisa) {
+          throw new ConflictException(
+            'The installments would not add up to the amount owed; nothing was changed',
+          );
+        }
+        await syncChallans(tx, record.id, actorId);
 
         await tx.auditLog.create({
           data: auditEntry({
@@ -1153,17 +1259,12 @@ export class FeeRecordsService {
             action: 'split',
             actorId,
             amount: paisaToAmount(outstandingPaisa),
-            afterJson: {
-              count: dto.count,
-              amounts: parts.map((p) => paisaToAmount(p)),
-            },
+            beforeJson: this.planSummary(record.installments),
+            afterJson: this.planSummary(planned),
           }),
         });
 
-        return tx.feeInstallment.findMany({
-          where: { studentFeeRecordId: record.id },
-          orderBy: { sequence: 'asc' },
-        });
+        return planned;
       },
       { timeout: 60_000 },
     );
@@ -1172,6 +1273,26 @@ export class FeeRecordsService {
   // ==========================================
   // PRIVATE HELPER METHODS
   // ==========================================
+
+  /** An installment plan as it is kept in the audit log. */
+  private planSummary(
+    installments: Array<{
+      sequence: number;
+      amount: { toString(): string };
+      fineAmount: { toString(): string };
+      paidAmount: { toString(): string };
+    }>,
+  ) {
+    return {
+      count: installments.length,
+      installments: installments.map((i) => ({
+        sequence: i.sequence,
+        amount: i.amount.toString(),
+        fine: i.fineAmount.toString(),
+        paid: i.paidAmount.toString(),
+      })),
+    };
+  }
 
   /**
    * Everything an assignment needs: the session's academic records (each with

@@ -167,6 +167,12 @@ export class InitializationController {
     return this.initialization.commit();
   }
 
+  // Get First Passwords Of Imported Accounts
+  @Get('credentials')
+  credentials() {
+    return this.initialization.credentials();
+  }
+
   // Download Dataset Template
   @Get('templates/:entity')
   @RequirePermissions(PERMISSIONS.INITIALIZATION_READ)

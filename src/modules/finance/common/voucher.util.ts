@@ -41,6 +41,25 @@ export function computeFinePaisa(input: FineInput): number {
   return fine;
 }
 
+const MAX_DUE_DAYS = 365;
+
+/** A challan deadline is a real day between today and a year from now. */
+export function parseDueDate(value: string, today: Date): Date {
+  const dueDate = new Date(value);
+  if (Number.isNaN(dueDate.getTime())) {
+    throw new BadRequestException('dueDate is invalid');
+  }
+  if (dueDate.getTime() < today.getTime()) {
+    throw new BadRequestException('The due date cannot be in the past');
+  }
+  if (dueDate.getTime() - today.getTime() > MAX_DUE_DAYS * DAY_MS) {
+    throw new BadRequestException(
+      'The due date cannot be more than a year from now',
+    );
+  }
+  return dueDate;
+}
+
 /**
  * A fine typed by the finance desk obeys the plan's cap like a computed one.
  * A fine already owed above the cap may be kept, never raised.

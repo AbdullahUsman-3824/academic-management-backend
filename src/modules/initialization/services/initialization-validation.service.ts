@@ -965,11 +965,9 @@ export class InitializationValidationService {
     prepared: Record<EntityKey, PreparedRow[]>,
     validation: Record<EntityKey, EntityValidation>,
   ): Promise<void> {
-    const [studentPassword, facultyPassword, passwordLength, studentRole, facultyRole] =
+    const [studentPassword, studentRole, facultyRole] =
       await Promise.all([
         this.settings.getValue<string>(SETTING_KEYS.studentPassword),
-        this.settings.getValue<string>(SETTING_KEYS.facultyPassword),
-        this.settings.getValue<number>(SETTING_KEYS.passwordLength),
         this.prisma.role.findUnique({
           where: { name: ROLES.STUDENT },
           select: { id: true },
@@ -988,11 +986,7 @@ export class InitializationValidationService {
       }
       if (!studentPassword) {
         validation.students.datasetErrors.push(
-          'Configure the default student password in System Settings before importing students.',
-        );
-      } else if (studentPassword.length < passwordLength) {
-        validation.students.datasetErrors.push(
-          `The default student password must be at least ${passwordLength} characters long.`,
+          'Set the default student password in System Settings before importing students.',
         );
       }
     }
@@ -1001,15 +995,6 @@ export class InitializationValidationService {
       if (!facultyRole) {
         validation.faculty.datasetErrors.push(
           'The faculty role is missing; run the database seed before initializing.',
-        );
-      }
-      if (!facultyPassword) {
-        validation.faculty.datasetErrors.push(
-          'Configure the default faculty password in System Settings before importing faculty.',
-        );
-      } else if (facultyPassword.length < passwordLength) {
-        validation.faculty.datasetErrors.push(
-          `The default faculty password must be at least ${passwordLength} characters long.`,
         );
       }
     }

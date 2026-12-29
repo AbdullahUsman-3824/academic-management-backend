@@ -31,7 +31,7 @@ export class GrantScholarshipDto {
   @IsEnum(ScholarshipType)
   type!: ScholarshipType;
 
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(9_999_999_999.99)
   value!: number;

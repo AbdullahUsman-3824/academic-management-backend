@@ -1,6 +1,16 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
+import { Prisma } from '../../../generated/prisma/client';
+import { fakeUsers } from '../../../../test/support/fake-users';
 import { PrismaService } from '../../../database/prisma.service';
-import { PaymentsService } from './payments.service';
+import { syncChallans } from '../common/challan-sync.util';
+import { PaymentsService, referenceKey } from './payments.service';
+
+// How challans follow the balance has its own tests in challan-sync.util.spec.ts.
+jest.mock('../common/challan-sync.util', () => ({ syncChallans: jest.fn() }));
 
 const DAY = 24 * 60 * 60 * 1000;
 const PAID_AT = new Date(Date.now() - DAY).toISOString();
@@ -34,10 +44,12 @@ function buildPrisma(opts: {
   claimCount?: number;
   // Amounts of other payments still waiting for approval.
   waiting?: string[];
+  booksClosedThrough?: string;
 } = {}) {
   const rec = opts.record ?? recordFixture();
   let claimedData: Record<string, unknown> = {};
   const tx = {
+    user: fakeUsers(),
     $executeRaw: jest.fn(() => 1),
     studentFeeRecord: {
       findUnique: jest.fn(() => rec),
@@ -65,8 +77,9 @@ function buildPrisma(opts: {
         id: 'pay-1',
         ...data,
       })),
-      findMany: jest.fn(() => (opts.waiting ?? []).map((amount) => ({ amount }))),
+      findMany: jest.fn(() => (opts.waiting ?? []).map((amount) => ({ amount, fineAmount: '0.00' }))),
       findUnique: jest.fn(() => opts.payment ?? null),
+      update: jest.fn(),
       updateMany: jest.fn(({ data }: { data: Record<string, unknown> }) => {
         const count = opts.claimCount ?? 1;
         if (count === 1) claimedData = data;
@@ -77,7 +90,18 @@ function buildPrisma(opts: {
         ...claimedData,
       })),
     },
-    systemSetting: { findUnique: jest.fn(() => null), findMany: jest.fn(() => []) },
+    systemSetting: { findUnique: jest.fn(() => null),
+      findMany: jest.fn(() =>
+        opts.booksClosedThrough
+          ? [
+              {
+                key: 'finance.booksClosedThrough',
+                value: opts.booksClosedThrough,
+              },
+            ]
+          : [],
+      ),
+    },
     auditLog: { create: jest.fn(({ data }: { data: unknown }) => data) },
   };
 
@@ -104,6 +128,7 @@ describe('PaymentsService.record', () => {
         installmentId: 'inst-1',
         amount: 400,
         method,
+        transactionRef: 'TXN-1001',
         paidAt: PAID_AT,
       },
       'finance-1',
@@ -148,6 +173,7 @@ describe('PaymentsService.record rules', () => {
         installmentId: 'inst-1',
         amount: 100,
         method: 'BANK',
+        transactionRef: 'TXN-1001',
         paidAt: PAID_AT,
         ...dto,
       } as never,
@@ -169,17 +195,78 @@ describe('PaymentsService.record rules', () => {
     expect(tx.paymentRecord.create).not.toHaveBeenCalled();
   });
 
-  it('saves an added fine on the installment and the record', async () => {
+  it('keeps an added fine on the payment until it is verified (M-04)', async () => {
     const { result, tx } = record({ amount: 1050, fineAmount: 50 });
-    await result;
-    expect(tx.feeInstallment.update).toHaveBeenCalledWith({
-      where: { id: 'inst-1' },
-      data: { fineAmount: '50.00' },
+    await expect(result).resolves.toMatchObject({ fineAmount: '50.00' });
+    expect(tx.feeInstallment.update).not.toHaveBeenCalled();
+    expect(tx.studentFeeRecord.update).not.toHaveBeenCalled();
+  });
+
+  it('needs a reference for everything but cash (H-02)', async () => {
+    await expect(record({ transactionRef: ' -- ' }).result).rejects.toThrow(
+      'transaction reference',
+    );
+    await expect(
+      record({ method: 'CASH', transactionRef: undefined }).result,
+    ).resolves.toMatchObject({ referenceKey: null });
+    expect(referenceKey('TXN 77-88/99')).toBe(referenceKey('txn778899'));
+  });
+
+  it('refuses a transfer that is already recorded (H-02)', async () => {
+    const { prisma, tx } = buildPrisma();
+    tx.paymentRecord.create.mockImplementation(() => {
+      throw new Prisma.PrismaClientKnownRequestError('Unique constraint', {
+        code: 'P2002',
+        clientVersion: 'test',
+      });
     });
-    expect(tx.studentFeeRecord.update).toHaveBeenCalledWith({
-      where: { id: 'rec-1' },
-      data: { fineAmount: '50.00' },
-    });
+    await expect(
+      new PaymentsService(prisma).record({
+        studentFeeRecordId: 'rec-1',
+        amount: 100,
+        method: 'BANK',
+        transactionRef: 'TXN-1001',
+        paidAt: PAID_AT,
+      } as never),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('never collects more than the whole fee owes (H-05)', async () => {
+    const almostPaid = { ...recordFixture(), paidAmount: '950.00' };
+    await expect(
+      record({ amount: 100 }, { record: almostPaid }).result,
+    ).rejects.toThrow('remaining due (50.00 PKR');
+  });
+
+  const voucher = {
+    id: 'v-1',
+    studentFeeRecordId: 'rec-1',
+    installmentId: 'inst-1',
+    status: 'ISSUED',
+    blocked: false,
+    dueDate: new Date(Date.now() + 10 * DAY),
+  };
+
+  it('credits what the challan asks for, not another installment (H-01)', async () => {
+    const ask = { voucherId: 'v-1', installmentId: 'inst-2' };
+    await expect(record(ask, { voucher }).result).rejects.toThrow('challan');
+    await expect(
+      record({ voucherId: 'v-1', installmentId: undefined }, { voucher }).result,
+    ).resolves.toMatchObject({ installmentId: 'inst-1' });
+  });
+
+  it('takes no payment on a stopped challan (SEC-AUD-04)', async () => {
+    await expect(
+      record({ voucherId: 'v-1' }, { voucher: { ...voucher, blocked: true } })
+        .result,
+    ).rejects.toThrow('stopped');
+  });
+
+  it('refuses a date in a closed period (H-08)', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    await expect(
+      record({}, { booksClosedThrough: today }).result,
+    ).rejects.toThrow('books are closed');
   });
 
   it.each([
@@ -200,6 +287,7 @@ describe('PaymentsService maker-checker', () => {
     amount: 1000,
     status: 'PENDING',
     receivedById: 'finance-1',
+    paidAt: new Date(PAID_AT),
   };
 
   it('refuses to let the recorder verify their own payment', async () => {
@@ -210,12 +298,57 @@ describe('PaymentsService maker-checker', () => {
     expect(tx.paymentRecord.updateMany).not.toHaveBeenCalled();
   });
 
+  it('lets an admin verify a payment they recorded', async () => {
+    const { prisma, tx } = buildPrisma({
+      payment: { ...pending, receivedById: 'boss-1' },
+    });
+    await new PaymentsService(prisma).verify('pay-1', 'boss-1');
+    expect(tx.studentFeeRecord.update).toHaveBeenCalled();
+  });
+
+  it('counts a payment recorded by an admin at once', async () => {
+    const { prisma, tx } = buildPrisma({
+      payment: { ...pending, receivedById: 'boss-1' },
+    });
+    const saved = await new PaymentsService(prisma).record(
+      {
+        studentFeeRecordId: 'rec-1',
+        installmentId: 'inst-1',
+        amount: 1000,
+        method: 'CASH',
+        paidAt: PAID_AT,
+      } as never,
+      'boss-1',
+    );
+    expect(saved.status).toBe('VERIFIED');
+    expect(tx.studentFeeRecord.update).toHaveBeenCalledTimes(1);
+  });
+
   it('lets another person verify it and settles the fee', async () => {
     const { prisma, tx } = buildPrisma({ payment: pending });
     await new PaymentsService(prisma).verify('pay-1', 'finance-2');
     expect(tx.studentFeeRecord.update).toHaveBeenCalledWith({
       where: { id: 'rec-1' },
-      data: { paidAmount: '1000.00', status: 'PAID' },
+      data: expect.objectContaining({
+        paidAmount: '1000.00',
+        status: 'PAID',
+      }) as unknown,
+    });
+    expect(syncChallans).toHaveBeenCalledWith(tx, 'rec-1', 'finance-2');
+    expect(tx.paymentRecord.update).toHaveBeenCalledWith({
+      where: { id: 'pay-1' },
+      data: { allocations: [{ installmentId: 'inst-1', amount: '1000.00' }] },
+    });
+  });
+
+  it('charges the fine the payment brought along when it is verified', async () => {
+    const { prisma, tx } = buildPrisma({
+      payment: { ...pending, amount: 100, fineAmount: '50.00' },
+    });
+    await new PaymentsService(prisma).verify('pay-1', 'finance-2');
+    expect(tx.feeInstallment.update).toHaveBeenCalledWith({
+      where: { id: 'inst-1' },
+      data: { fineAmount: '50.00', status: 'PENDING' },
     });
   });
 
@@ -247,6 +380,7 @@ describe('PaymentsService transitions', () => {
         voucherId: null,
         amount: 1000,
         status: 'VERIFIED',
+        paidAt: new Date(PAID_AT),
       },
     });
     const service = new PaymentsService(prisma);
@@ -275,6 +409,7 @@ describe('PaymentsService transitions', () => {
         voucherId: null,
         amount: 1000,
         status: 'VERIFIED',
+        paidAt: new Date(PAID_AT),
       },
     });
     const service = new PaymentsService(prisma);
@@ -294,6 +429,7 @@ describe('PaymentsService transitions', () => {
         voucherId: null,
         amount: 1000,
         status: 'PENDING',
+        paidAt: new Date(PAID_AT),
       },
       claimCount: 0,
     });
@@ -319,6 +455,7 @@ describe('PaymentsService transitions', () => {
         voucherId: null,
         amount: 1000,
         status: 'PENDING',
+        paidAt: new Date(PAID_AT),
       },
     });
     const service = new PaymentsService(prisma);
@@ -353,30 +490,21 @@ describe('PaymentsService partial payments', () => {
         voucherId: 'v-1',
         amount,
         status: 'PENDING',
+        paidAt: new Date(PAID_AT),
       },
     });
     await new PaymentsService(prisma).verify('pay-1', 'finance-1');
     return tx;
   };
 
-  it('keeps the challan open and marks the fee PARTIAL', async () => {
-    const tx = await verifyAmount(400, '0.00');
+  it.each([
+    [400, '0.00', '400.00', 'PARTIAL'],
+    [600, '400.00', '1000.00', 'PAID'],
+  ])('adds %s to %s already paid', async (amount, before, paid, status) => {
+    const tx = await verifyAmount(amount, before);
     expect(tx.studentFeeRecord.update).toHaveBeenCalledWith({
       where: { id: 'rec-1' },
-      data: { paidAmount: '400.00', status: 'PARTIAL' },
-    });
-    expect(tx.feeVoucher.update).not.toHaveBeenCalled();
-  });
-
-  it('marks the challan PAID once the remaining amount arrives', async () => {
-    const tx = await verifyAmount(600, '400.00');
-    expect(tx.studentFeeRecord.update).toHaveBeenCalledWith({
-      where: { id: 'rec-1' },
-      data: { paidAmount: '1000.00', status: 'PAID' },
-    });
-    expect(tx.feeVoucher.update).toHaveBeenCalledWith({
-      where: { id: 'v-1' },
-      data: { status: 'PAID' },
+      data: expect.objectContaining({ paidAmount: paid, status }) as unknown,
     });
   });
 });

@@ -5,7 +5,10 @@ import {
   PaymentStatus,
   VoucherStatus,
 } from '../../../generated/prisma/enums';
-import { institutionDayFormatter } from '../../system-settings/institution-config.util';
+import {
+  institutionDayFormatter,
+  startOfInstitutionDay,
+} from '../../system-settings/institution-config.util';
 import { amountToPaisa, paisaToAmount } from '../common/money.util';
 
 const DAY_MS = 86_400_000;
@@ -31,6 +34,18 @@ type RecordRow = {
  * All money is computed in integer paisa (see money.util) and returned as
  * fixed 2-decimal PKR strings. Cancelled records are excluded from dues.
  */
+type VoucherRow = {
+  id: string;
+  voucherNo: string;
+  dueDate: Date;
+  status: VoucherStatus;
+};
+
+const OPEN_VOUCHERS: VoucherStatus[] = [
+  VoucherStatus.ISSUED,
+  VoucherStatus.EXPIRED,
+];
+
 @Injectable()
 export class ReportsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -42,30 +57,12 @@ export class ReportsService {
   // GET /finance/reports/dashboard
   async dashboard() {
     const now = new Date();
-    const todayStart = this.startOfDay(now);
-    const todayEnd = this.endOfDay(now);
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const todayStart = await startOfInstitutionDay(this.prisma, now);
+    const today = todayStart.toISOString().slice(0, 10);
 
-    const [records, collectedToday, collectedMonth, byMethod, pending, reissued, monthPayments] =
+    const [records, pending, reissued, monthLines] =
       await Promise.all([
         this.duesRecords(),
-        this.prisma.paymentRecord.aggregate({
-          _sum: { amount: true },
-          where: {
-            status: PaymentStatus.VERIFIED,
-            paidAt: { gte: todayStart, lte: todayEnd },
-          },
-        }),
-        this.prisma.paymentRecord.aggregate({
-          _sum: { amount: true },
-          where: { status: PaymentStatus.VERIFIED, paidAt: { gte: monthStart, lte: todayEnd } },
-        }),
-        this.prisma.paymentRecord.groupBy({
-          by: ['method'],
-          _sum: { amount: true },
-          _count: { _all: true },
-          where: { status: PaymentStatus.VERIFIED, paidAt: { gte: monthStart, lte: todayEnd } },
-        }),
         this.prisma.paymentRecord.aggregate({
           _sum: { amount: true },
           _count: { _all: true },
@@ -74,12 +71,10 @@ export class ReportsService {
         this.prisma.feeVoucher.count({
           where: { status: VoucherStatus.REISSUED },
         }),
-        this.prisma.paymentRecord.findMany({
-          where: { status: PaymentStatus.VERIFIED, paidAt: { gte: monthStart, lte: todayEnd } },
-          select: { amount: true, paidAt: true },
-          orderBy: { paidAt: 'asc' },
-        }),
+        this.collectionLines(`${today.slice(0, 7)}-01`, today),
       ]);
+    const byDay = this.sumBy(monthLines, (line) => line.date);
+    const byMethod = this.sumBy(monthLines, (line) => line.payment.method);
 
     let outstandingPaisa = 0;
     const feeStatus = { paid: 0, partial: 0, unpaid: 0 };
@@ -121,7 +116,7 @@ export class ReportsService {
     for (const record of records) {
       const outstanding = this.outstandingPaisa(record);
       const voucher = vouchers.get(record.id);
-      const overdue = this.daysOverdue(record, voucher, now);
+      const overdue = this.daysOverdue(record, voucher, todayStart);
       const bucket = aging.find((item) => overdue >= item.min && overdue <= item.max);
       if (outstanding > 0 && bucket) {
         bucket.count += 1;
@@ -149,29 +144,18 @@ export class ReportsService {
         batch: record.student?.batch?.name ?? '—',
         outstanding: paisaToAmount(outstanding),
         expiredOn: latest.dueDate,
-        daysExpired: Math.max(0, Math.floor((now.getTime() - latest.dueDate.getTime()) / DAY_MS)),
+        daysExpired: Math.max(0, Math.floor((todayStart.getTime() - latest.dueDate.getTime()) / DAY_MS)),
       });
     }
 
-    const byDayMap = new Map<string, { count: number; paisa: number }>();
-    for (const payment of monthPayments) {
-      const date = this.startOfDay(payment.paidAt);
-      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-      const daily = byDayMap.get(key) ?? { count: 0, paisa: 0 };
-      daily.count += 1;
-      daily.paisa += amountToPaisa(payment.amount);
-      byDayMap.set(key, daily);
-    }
     const batches = [...batchMap.values()]
       .map((row) => ({ batchId: row.batchId, batch: row.batch, students: row.studentIds.size, collected: paisaToAmount(row.collectedPaisa), outstanding: paisaToAmount(row.outstandingPaisa) }))
       .sort((a, b) => Number(b.outstanding) - Number(a.outstanding) || a.batch.localeCompare(b.batch));
     defaulterRows.sort((a, b) => b.daysExpired - a.daysExpired || a.stdRegNumber.localeCompare(b.stdRegNumber));
 
     return {
-      collectedToday: paisaToAmount(amountToPaisa(collectedToday._sum.amount ?? 0)),
-      collectedThisMonth: paisaToAmount(
-        amountToPaisa(collectedMonth._sum.amount ?? 0),
-      ),
+      collectedToday: paisaToAmount(byDay.get(today)?.paisa ?? 0),
+      collectedThisMonth: paisaToAmount(this.totalPaisa(monthLines)),
       outstanding: paisaToAmount(outstandingPaisa),
       defaultersCount: defaulters,
       pendingPayments: {
@@ -182,12 +166,12 @@ export class ReportsService {
       totalRecords: records.length,
       paidRecords: feeStatus.paid,
       feeStatus,
-      byMethod: byMethod.map((m) => ({
-        method: m.method,
-        count: m._count._all,
-        amount: paisaToAmount(amountToPaisa(m._sum.amount ?? 0)),
+      byMethod: [...byMethod.entries()].map(([method, value]) => ({
+        method,
+        count: value.count,
+        amount: paisaToAmount(value.paisa),
       })),
-      collectionTrend: [...byDayMap.entries()].map(([date, value]) => ({
+      collectionTrend: [...byDay.entries()].map(([date, value]) => ({
         date, count: value.count, amount: paisaToAmount(value.paisa),
       })),
       duesAging: {
@@ -201,98 +185,49 @@ export class ReportsService {
   }
 
   // GET /finance/reports/collection-summary
-  /** VERIFIED payments by day. */
+  /** Money received by day, less what was reversed on that day. */
   async collectionSummary(from?: string, to?: string) {
-    const start = from ? this.startOfDay(new Date(from)) : new Date(0);
-    const end = to ? this.endOfDay(new Date(to)) : this.endOfDay(new Date());
-
-    const payments = await this.prisma.paymentRecord.findMany({
-      where: { status: PaymentStatus.VERIFIED, paidAt: { gte: start, lte: end } },
-      select: { amount: true, paidAt: true, method: true },
-      orderBy: { paidAt: 'asc' },
-    });
-
-    const byDay = new Map<string, { count: number; paisa: number }>();
-    for (const p of payments) {
-      const d = this.startOfDay(p.paidAt);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const cur = byDay.get(key) ?? { count: 0, paisa: 0 };
-      cur.count += 1;
-      cur.paisa += amountToPaisa(p.amount);
-      byDay.set(key, cur);
-    }
-
-    const totalPaisa = payments.reduce((a, p) => a + amountToPaisa(p.amount), 0);
+    const start = from?.slice(0, 10) ?? '1970-01-01';
+    const end =
+      to?.slice(0, 10) ??
+      (await startOfInstitutionDay(this.prisma)).toISOString().slice(0, 10);
+    const lines = await this.collectionLines(start, end);
 
     return {
-      range: { from: start.toISOString(), to: end.toISOString() },
-      total: paisaToAmount(totalPaisa),
-      transactionCount: payments.length,
-      byDay: [...byDay.entries()]
-        .map(([date, v]) => ({ date, count: v.count, amount: paisaToAmount(v.paisa) }))
-        .sort((a, b) => a.date.localeCompare(b.date)),
+      range: { from: start, to: end },
+      total: paisaToAmount(this.totalPaisa(lines)),
+      transactionCount: lines.length,
+      byDay: [...this.sumBy(lines, (line) => line.date).entries()].map(
+        ([date, v]) => ({ date, count: v.count, amount: paisaToAmount(v.paisa) }),
+      ),
     };
   }
 
   // GET /finance/reports/collections
-  /** Every VERIFIED payment received between two calendar days, oldest first. */
+  /**
+   * Every payment received between two calendar days, oldest first. A payment
+   * reversed later keeps its line on the day it was received and gets a negative
+   * line on the day it was reversed, so a past report never changes.
+   */
   async collections(from: string, to: string) {
     if (from > to) {
       throw new BadRequestException('The start date must not be after the end date');
     }
-    const dayOf = await institutionDayFormatter(this.prisma);
-    // No timezone is more than 14 hours from UTC, so a one-day margin always
-    // covers the range; the exact institution-day check follows below.
-    const payments = await this.prisma.paymentRecord.findMany({
-      where: {
-        status: PaymentStatus.VERIFIED,
-        paidAt: {
-          gte: new Date(new Date(from).getTime() - DAY_MS),
-          lt: new Date(new Date(to).getTime() + 2 * DAY_MS),
-        },
-      },
-      orderBy: [{ paidAt: 'asc' }, { id: 'asc' }],
-      select: {
-        id: true,
-        amount: true,
-        method: true,
-        transactionRef: true,
-        paidAt: true,
-        receivedByName: true,
-        voucher: { select: { voucherNo: true } },
-        studentFeeRecord: {
-          select: {
-            student: {
-              select: {
-                stdRegNumber: true,
-                firstName: true,
-                lastName: true,
-                batch: { select: { name: true } },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    return payments.flatMap((p) => {
-      const date = dayOf(p.paidAt);
-      if (date < from || date > to) return [];
-      const student = p.studentFeeRecord.student;
-      return [
-        {
-          paymentId: p.id,
-          date,
-          stdRegNumber: student.stdRegNumber,
-          name: this.studentName(student),
-          batch: student.batch.name,
-          voucherNo: p.voucher?.voucherNo ?? null,
-          method: p.method,
-          transactionRef: p.transactionRef,
-          receivedBy: p.receivedByName,
-          amount: paisaToAmount(amountToPaisa(p.amount)),
-        },
-      ];
+    return (await this.collectionLines(from, to)).map(({ payment, ...line }) => {
+      const student = payment.studentFeeRecord.student;
+      return {
+        paymentId: payment.id,
+        type: line.type,
+        date: line.date,
+        stdRegNumber: student.stdRegNumber,
+        name: this.studentName(student),
+        batch: student.batch.name,
+        voucherNo: payment.voucher?.voucherNo ?? null,
+        method: payment.method,
+        transactionRef: payment.transactionRef,
+        receivedBy: payment.receivedByName,
+        amount: paisaToAmount(line.paisa),
+      };
     });
   }
 
@@ -303,7 +238,7 @@ export class ReportsService {
    * the totals agree.
    */
   async feeStatus() {
-    const todayStart = this.startOfDay(new Date());
+    const todayStart = await startOfInstitutionDay(this.prisma);
     const records = await this.prisma.studentFeeRecord.findMany({
       where: { status: { not: FeeRecordStatus.CANCELLED } },
       select: {
@@ -372,7 +307,7 @@ export class ReportsService {
   // GET /finance/reports/dues-aging
   /** Outstanding bucketed by days overdue. */
   async duesAging() {
-    const now = new Date();
+    const now = await startOfInstitutionDay(this.prisma);
     const records = await this.duesRecords();
     const owing = records.filter((r) => this.outstandingPaisa(r) > 0);
     const vouchers = await this.latestVoucherByRecord(owing.map((r) => r.id));
@@ -413,8 +348,7 @@ export class ReportsService {
    * date.
    */
   async defaulters() {
-    const now = new Date();
-    const todayStart = this.startOfDay(now);
+    const todayStart = await startOfInstitutionDay(this.prisma);
     const records = await this.duesRecords();
     const owing = records.filter((r) => this.outstandingPaisa(r) > 0);
     const vouchers = await this.latestVoucherByRecord(owing.map((r) => r.id));
@@ -437,7 +371,7 @@ export class ReportsService {
           // defaulter even if its due date somehow reads in the future.
           daysExpired: Math.max(
             0,
-            Math.floor((now.getTime() - voucher.dueDate.getTime()) / DAY_MS),
+            Math.floor((todayStart.getTime() - voucher.dueDate.getTime()) / DAY_MS),
           ),
         };
       })
@@ -488,16 +422,91 @@ export class ReportsService {
       : '—';
   }
 
-  private startOfDay(d: Date): Date {
-    const x = new Date(d);
-    x.setHours(0, 0, 0, 0);
-    return x;
+  /**
+   * The cash book between two institution calendar days (YYYY-MM-DD, both
+   * included), sorted by day: each verified payment on the day it was received
+   * and each reversal, negative, on the day it was made.
+   */
+  private async collectionLines(from: string, to: string) {
+    const dayOf = await institutionDayFormatter(this.prisma);
+    // No timezone is more than 14 hours from UTC, so a one-day margin always
+    // covers the range; the exact institution-day check follows below.
+    const range = {
+      gte: new Date(new Date(from).getTime() - DAY_MS),
+      lt: new Date(new Date(to).getTime() + 2 * DAY_MS),
+    };
+    const payments = await this.prisma.paymentRecord.findMany({
+      where: {
+        OR: [
+          {
+            status: { in: [PaymentStatus.VERIFIED, PaymentStatus.REVERSED] },
+            paidAt: range,
+          },
+          { status: PaymentStatus.REVERSED, reversedAt: range },
+        ],
+      },
+      orderBy: [{ paidAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        amount: true,
+        method: true,
+        status: true,
+        transactionRef: true,
+        paidAt: true,
+        reversedAt: true,
+        receivedByName: true,
+        voucher: { select: { voucherNo: true } },
+        studentFeeRecord: {
+          select: {
+            student: {
+              select: {
+                stdRegNumber: true,
+                firstName: true,
+                lastName: true,
+                batch: { select: { name: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    return payments
+      .flatMap((payment) => {
+        const paisa = amountToPaisa(payment.amount);
+        const lines = [
+          { type: 'RECEIVED', date: dayOf(payment.paidAt), paisa, payment },
+        ];
+        if (payment.status === PaymentStatus.REVERSED && payment.reversedAt) {
+          lines.push({
+            type: 'REVERSED',
+            date: dayOf(payment.reversedAt),
+            paisa: -paisa,
+            payment,
+          });
+        }
+        return lines;
+      })
+      .filter((line) => line.date >= from && line.date <= to)
+      .sort((a, b) => a.date.localeCompare(b.date));
   }
 
-  private endOfDay(d: Date): Date {
-    const x = new Date(d);
-    x.setHours(23, 59, 59, 999);
-    return x;
+  private totalPaisa(lines: Array<{ paisa: number }>): number {
+    return lines.reduce((sum, line) => sum + line.paisa, 0);
+  }
+
+  private sumBy<T extends { paisa: number }>(
+    lines: T[],
+    keyOf: (line: T) => string,
+  ): Map<string, { count: number; paisa: number }> {
+    const map = new Map<string, { count: number; paisa: number }>();
+    for (const line of lines) {
+      const cur = map.get(keyOf(line)) ?? { count: 0, paisa: 0 };
+      cur.count += 1;
+      cur.paisa += line.paisa;
+      map.set(keyOf(line), cur);
+    }
+    return map;
   }
 
   private outstandingPaisa(r: {
@@ -524,67 +533,50 @@ export class ReportsService {
   }
 
   /**
-   * Defaulters are decided by the LATEST challan of the record: while that
-   * challan is still valid the student is not a defaulter, even if an older
-   * one expired. Once the newest challan expires (and no newer one is issued)
-   * the student drops into default. Cancelled/superseded challans are ignored
-   * by virtue of the newest row being taken.
+   * The challan that decides whether a student is in default. An open challan
+   * past its deadline always counts, even next to a newer one for another
+   * installment; otherwise it is the newest open one. When every challan was
+   * cancelled or replaced, the last deadline given still stands: cancelling a
+   * challan must not make unpaid money disappear from this list.
    */
   private async latestVoucherByRecord(recordIds: string[]) {
-    if (recordIds.length === 0) {
-      return new Map<
-        string,
-        {
-          voucherNo: string;
-          dueDate: Date;
-          id: string;
-          status: VoucherStatus;
-        }
-      >();
-    }
-    const vouchers = await this.prisma.feeVoucher.findMany({
-      where: { studentFeeRecordId: { in: recordIds } },
-      orderBy: { createdAt: 'desc' },
-      distinct: ['studentFeeRecordId'],
-      select: {
-        id: true,
-        studentFeeRecordId: true,
-        voucherNo: true,
-        dueDate: true,
-        status: true,
-      },
-    });
-    const map = new Map<
-      string,
-      {
-        voucherNo: string;
-        dueDate: Date;
-        id: string;
-        status: VoucherStatus;
-      }
-    >();
-    for (const v of vouchers) {
-      if (!map.has(v.studentFeeRecordId)) {
-        map.set(v.studentFeeRecordId, {
-          id: v.id,
-          voucherNo: v.voucherNo,
-          dueDate: v.dueDate,
-          status: v.status,
-        });
+    const map = new Map<string, VoucherRow>();
+    if (recordIds.length === 0) return map;
+    const [todayStart, vouchers] = await Promise.all([
+      startOfInstitutionDay(this.prisma),
+      this.prisma.feeVoucher.findMany({
+        where: { studentFeeRecordId: { in: recordIds } },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          studentFeeRecordId: true,
+          voucherNo: true,
+          dueDate: true,
+          status: true,
+        },
+      }),
+    ]);
+    const rank = (v: VoucherRow) => {
+      const open = OPEN_VOUCHERS.includes(v.status);
+      if (open && this.isExpiredVoucher(v, todayStart)) return 3;
+      if (open) return 2;
+      return v.status === VoucherStatus.PAID ? 0 : 1;
+    };
+    for (const { studentFeeRecordId, ...voucher } of vouchers) {
+      const best = map.get(studentFeeRecordId);
+      if (!best || rank(voucher) > rank(best)) {
+        map.set(studentFeeRecordId, voucher);
       }
     }
     return map;
   }
 
-  /** ISSUED past its deadline counts as expired even before the sweep persists it. */
-  private isExpiredVoucher(
-    v: { dueDate: Date; status: VoucherStatus },
-    todayStart: Date,
-  ): boolean {
+  /** Past its deadline, even before the sweep has marked it expired. */
+  private isExpiredVoucher(v: VoucherRow, todayStart: Date): boolean {
+    if (v.status === VoucherStatus.PAID) return false;
     return (
       v.status === VoucherStatus.EXPIRED ||
-      (v.status === VoucherStatus.ISSUED &&
-        v.dueDate.getTime() < todayStart.getTime())
+      v.dueDate.getTime() < todayStart.getTime()
     );
   }
 

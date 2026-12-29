@@ -36,6 +36,7 @@ import { VouchersController } from '../../modules/finance/vouchers/vouchers.cont
 import { PaymentsController } from '../../modules/finance/payments/payments.controller';
 import { StudentFeesController } from '../../modules/finance/student-fees/student-fees.controller';
 import { ReportsController } from '../../modules/finance/reports/reports.controller';
+import { AuditLogController } from '../../modules/finance/audit-log/audit-log.controller';
 import { InitializationController } from '../../modules/initialization/controllers/initialization.controller';
 import { AdminDashboardController } from '../../modules/academic/controllers/admin-dashboard.controller';
 import { ResultsController } from '../../modules/courses-management/results/results.controller';
@@ -67,6 +68,7 @@ const CONTROLLERS = [
   PaymentsController,
   StudentFeesController,
   ReportsController,
+  AuditLogController,
   InitializationController,
   AdminDashboardController,
   ResultsController,

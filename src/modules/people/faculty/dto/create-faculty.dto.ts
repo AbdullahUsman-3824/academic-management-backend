@@ -71,14 +71,9 @@ export class CreateFacultyDto {
   @IsDateString()
   joiningDate?: string;
 
-  // Optional: Custom username and password (will use defaults if not provided)
+  // Optional: made from the name when left out. The password is always generated.
   @IsOptional()
   @IsString()
   @MaxLength(50)
   username?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(128)
-  password?: string;
 }

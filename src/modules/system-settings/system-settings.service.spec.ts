@@ -1,4 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import * as argon2 from 'argon2';
 import { SystemSettingsService } from './system-settings.service';
 
 describe('SystemSettingsService', () => {
@@ -13,6 +14,7 @@ describe('SystemSettingsService', () => {
       }),
       findMany: jest.fn(() => Promise.resolve([...rows.values()])),
     },
+    user: { updateMany: jest.fn((_args: { where: unknown; data: { passwordHash: string } }) => Promise.resolve({ count: 1 })) },
     systemSettingAudit: { create: jest.fn(() => Promise.resolve({})), findMany: jest.fn(() => Promise.resolve([])) },
     $transaction: jest.fn((callback: (client: unknown) => Promise<unknown>): Promise<unknown> => callback(tx)),
   };
@@ -50,15 +52,44 @@ describe('SystemSettingsService', () => {
     expect(rows.get('academic.defaultSectionCapacity')?.value).toBe(120);
   });
 
-  it('returns configured passwords only from the admin list and redacts audit values', async () => {
-    await service.update('student.defaultPassword', 'initial-password-value', 'admin-id');
-    expect(await service.list('student')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ key: 'student.defaultPassword', value: null, sensitive: true, configured: true }),
-    ]));
-    expect(await service.list('student', true)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ key: 'student.defaultPassword', value: 'initial-password-value', sensitive: true }),
-    ]));
-    await expect(service.getValue('student.defaultPassword')).resolves.toBe('initial-password-value');
-    expect(tx.systemSettingAudit.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ newValue: '••••••••' }) as unknown }));
+  it('has no shared faculty password, and shows the student one to admins only (H-11)', async () => {
+    await expect(service.update('faculty.defaultPassword', 'initial-password')).rejects.toBeInstanceOf(NotFoundException);
+    await service.update('student.defaultPassword', 'Welcome-2026');
+    expect(JSON.stringify(await service.list())).not.toContain('Welcome-2026');
+    expect(JSON.stringify(await service.list(undefined, true))).toContain('Welcome-2026');
+    expect(JSON.stringify(tx.systemSettingAudit.create.mock.calls)).not.toContain('Welcome-2026');
+  });
+
+  it('needs a default student password before a student can be added', async () => {
+    await expect(service.studentPasswordHash()).rejects.toBeInstanceOf(BadRequestException);
+    for (const bad of ['', 'short', ' Welcome-2026']) {
+      await expect(service.update('student.defaultPassword', bad)).rejects.toBeInstanceOf(BadRequestException);
+    }
+    await service.update('student.defaultPassword', 'Welcome-2026');
+    expect(await argon2.verify(await service.studentPasswordHash(), 'Welcome-2026')).toBe(true);
+    await expect(service.isStudentPassword('Welcome-2026')).resolves.toBe(true);
+    await expect(service.isStudentPassword('My-Own-1')).resolves.toBe(false);
+  });
+
+  it('gives a new default only to students still on a first password', async () => {
+    await service.update('student.defaultPassword', 'Welcome-2026');
+    const [{ where, data }] = tx.user.updateMany.mock.calls[0];
+    expect(where).toEqual({ mustChangePassword: true, role: { name: 'student' } });
+    expect(await argon2.verify(data.passwordHash, 'Welcome-2026')).toBe(true);
+    // Saving the settings page again must not reset anyone.
+    await service.update('student.defaultPassword', 'Welcome-2026');
+    expect(tx.user.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks the bank account, the closed day and the login limit', async () => {
+    for (const [key, value] of [
+      ['finance.bankAccount', '<script>'],
+      ['finance.booksClosedThrough', '31-12-2026'],
+      ['finance.booksClosedThrough', '2999-01-01'],
+      ['security.maximumLoginAttempts', 1],
+    ] as const) {
+      await expect(service.update(key, value)).rejects.toBeInstanceOf(BadRequestException);
+    }
+    await expect(service.update('finance.booksClosedThrough', '')).resolves.toBeDefined();
   });
 });

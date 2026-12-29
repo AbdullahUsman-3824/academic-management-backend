@@ -1,4 +1,4 @@
-import type { Logger } from '@nestjs/common';
+import { ForbiddenException, type Logger } from '@nestjs/common';
 import type { CorsOptions } from '@nestjs/common/interfaces/external/cors-options.interface';
 
 type CorsRequest = { method?: string; headers: { origin?: string } };
@@ -31,7 +31,7 @@ export function createCorsOptionsDelegate(
         callback(null, { origin: true, credentials: true });
       } else {
         callback(
-          new Error('CORS: request has no Origin header, rejected'),
+          new ForbiddenException('CORS: request has no Origin header, rejected'),
           DENY,
         );
       }
@@ -45,7 +45,7 @@ export function createCorsOptionsDelegate(
     } else {
       logger.warn(`CORS: blocked request from origin "${requestOrigin}"`);
       callback(
-        new Error(`CORS: origin "${requestOrigin}" not allowed`),
+        new ForbiddenException(`CORS: origin "${requestOrigin}" not allowed`),
         DENY,
       );
     }

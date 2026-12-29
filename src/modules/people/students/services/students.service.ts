@@ -5,7 +5,8 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../../database/prisma.service';
-import { UserService } from '../../../user/user.service';
+import type { SafeUser } from '../../../../common/types/user';
+import { SystemSettingsService } from '../../../system-settings/system-settings.service';
 import { RoleService } from '../../../user/role/role.service';
 import { StudentAcademicRecordService } from '../../../academic/services/student-academic-record.service';
 import { CreateStudentDto } from '../dto/create-student.dto';
@@ -38,9 +39,8 @@ import {
 } from '../../../../generated/prisma/client';
 import type { CellValue } from 'exceljs';
 import { loadWorkbook } from '../../../../common/spreadsheet/load-workbook';
+import { isAdmin } from '../../../finance/common/actor.util';
 import { auditEntry } from '../../../finance/common/audit.util';
-import { SystemSettingsService } from '../../../system-settings/system-settings.service';
-import { SETTING_KEYS } from '../../../system-settings/settings.registry';
 import { buildStudentBulkTemplate } from './student-bulk-template.builder';
 
 const latestRecordSelect = {
@@ -85,10 +85,9 @@ function normalizeName(value: string): string {
 export class StudentsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly userService: UserService,
+    private readonly systemSettings: SystemSettingsService,
     private readonly roleService: RoleService,
     private readonly studentAcademicRecordService: StudentAcademicRecordService,
-    private readonly systemSettings: SystemSettingsService,
   ) {}
 
   // ==========================================
@@ -100,14 +99,7 @@ export class StudentsService {
   async create(dto: CreateStudentDto, actorId?: string) {
     const registrationNumber = dto.stdRegNumber.trim().toLowerCase();
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
-    const defaultPassword = await this.systemSettings.getValue<string>(
-      SETTING_KEYS.studentPassword,
-    );
-    if (!defaultPassword) {
-      throw new BadRequestException(
-        'Configure a default student password in System Settings before creating students',
-      );
-    }
+    const passwordHash = await this.systemSettings.studentPasswordHash();
 
     return this.prisma.$transaction(
       async (tx) => {
@@ -129,24 +121,21 @@ export class StudentsService {
           throw new ConflictException(
             'Student registration number already exists',
           );
-        if (existingStudent?.cnic === dto.cnic)
+        if (dto.cnic && existingStudent?.cnic === dto.cnic)
           throw new ConflictException('CNIC already exists');
         if (existingUser)
           throw new ConflictException('Username already exists');
 
         // 2. Create user
-        const user = await this.userService.create(
-          {
+        const user = await tx.user.create({
+          data: {
             username: registrationNumber,
-            password: defaultPassword,
             roleId: studentRole.id,
-            mustChangePassword: await this.systemSettings.getValue<boolean>(
-              SETTING_KEYS.firstPasswordChange,
-              tx,
-            ),
+            passwordHash,
+            mustChangePassword: true,
           },
-          tx,
-        );
+          select: { id: true },
+        });
 
         // 3. Create student
         const student = await tx.student.create({
@@ -218,6 +207,7 @@ export class StudentsService {
             (dto.scholarshipType === 'PERCENTAGE'
               ? `${dto.scholarshipValue}% concession`
               : `PKR ${dto.scholarshipValue.toLocaleString('en-PK')} concession`);
+          const byAdmin = await isAdmin(tx, actorId);
           const scholarship = await tx.scholarship.create({
             data: {
               studentId: student.id,
@@ -226,8 +216,15 @@ export class StudentsService {
               value: dto.scholarshipValue,
               scope: ScholarshipScope.ALL_COMPONENTS,
               recurring: true,
-              // Needs a second person's approval, like any other grant.
-              status: ScholarshipStatus.PENDING,
+              // Needs a second person's approval, like any other grant, unless
+              // an admin gives it.
+              ...(byAdmin
+                ? {
+                    status: ScholarshipStatus.ACTIVE,
+                    approvedById: actorId,
+                    approvedAt: new Date(),
+                  }
+                : { status: ScholarshipStatus.PENDING }),
               reason: dto.scholarshipReason?.trim() || null,
             },
           });
@@ -239,6 +236,7 @@ export class StudentsService {
               action: 'grant',
               actorId,
               amount: dto.scholarshipValue,
+              afterJson: { status: scholarship.status },
             }),
           });
         }
@@ -319,7 +317,7 @@ export class StudentsService {
 
   // GET /students/:id
   // Detail
-  async findOne(id: string): Promise<StudentDetail> {
+  async findOne(id: string, viewer?: SafeUser): Promise<StudentDetail> {
     const student = await this.prisma.student.findUnique({
       where: { id },
       include: detailInclude,
@@ -329,7 +327,8 @@ export class StudentsService {
       throw new NotFoundException('Student not found');
     }
 
-    return this.toDetail(student);
+    const role = viewer && (await this.roleService.findById(viewer.roleId));
+    return this.toDetail(student, role?.name.toLowerCase() === ROLES.ADMIN);
   }
 
   // PATCH /students/:id
@@ -613,14 +612,7 @@ export class StudentsService {
 
     // Pre-load once
     const studentRole = await this.roleService.findByName(ROLES.STUDENT);
-    const defaultPassword = await this.systemSettings.getValue<string>(
-      SETTING_KEYS.studentPassword,
-    );
-    if (!defaultPassword) {
-      throw new BadRequestException(
-        'Configure a default student password in System Settings before importing students',
-      );
-    }
+    const passwordHash = await this.systemSettings.studentPasswordHash();
 
     const currentBatch = await this.prisma.batch.findFirst({
       where: { status: 'ACTIVE' },
@@ -853,18 +845,15 @@ export class StudentsService {
             throw new ConflictException('Username already exists');
           }
 
-          const user = await this.userService.create(
-            {
+          const user = await tx.user.create({
+            data: {
               username: stdRegNumber!,
-              password: defaultPassword,
               roleId: studentRole.id,
-              mustChangePassword: await this.systemSettings.getValue<boolean>(
-                SETTING_KEYS.firstPasswordChange,
-                tx,
-              ),
+              passwordHash,
+              mustChangePassword: true,
             },
-            tx,
-          );
+            select: { id: true },
+          });
 
           const student = await tx.student.create({
             data: {
@@ -1249,7 +1238,7 @@ export class StudentsService {
     };
   }
 
-  private toDetail(s: StudentDetailRow): StudentDetail {
+  private toDetail(s: StudentDetailRow, full = true): StudentDetail {
     return {
       ...this.toListItem(s),
       gender: s.gender,
@@ -1270,6 +1259,14 @@ export class StudentsService {
         s.academicRecords[0]?.academicSession.name ?? null,
       createdAt: s.createdAt,
       updatedAt: s.updatedAt,
+      // Identity and home details are for the administration only.
+      ...(!full && {
+        dateOfBirth: null,
+        cnic: null,
+        address: null,
+        guardianCnic: null,
+        lastLoginAt: null,
+      }),
     };
   }
 

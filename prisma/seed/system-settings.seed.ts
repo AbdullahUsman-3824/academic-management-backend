@@ -8,12 +8,9 @@ export async function seedSystemSettings(prisma: PrismaClient) {
       'academic.defaultSectionCapacity': 'DEFAULT_SECTION_CAPACITY',
       'allocation.maxPerFacultyPerSession': 'MAX_ALLOCATIONS_PER_FACULTY_PER_SESSION',
     };
-    const envValue = setting.secret
-      ? process.env[setting.key === 'student.defaultPassword' ? 'DEFAULT_STUDENT_PASSWORD' : 'DEFAULT_FACULTY_PASSWORD']
-      : process.env[legacyEnvironmentKey[setting.key]];
-    const value = setting.secret
-      ? (envValue ?? '')
-      : envValue && setting.type === 'number' && Number.isInteger(Number(envValue))
+    const envValue = process.env[legacyEnvironmentKey[setting.key]];
+    const value =
+      envValue && setting.type === 'number' && Number.isInteger(Number(envValue))
         ? Number(envValue)
         : setting.defaultValue;
     await prisma.systemSetting.upsert({
