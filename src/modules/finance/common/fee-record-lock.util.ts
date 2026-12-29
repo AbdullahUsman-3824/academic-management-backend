@@ -13,3 +13,11 @@ export async function lockFeeRecord(
 ) {
   await tx.$executeRaw`SELECT 1 FROM "student_fee_records" WHERE "id" = ${studentFeeRecordId}::uuid FOR UPDATE`;
 }
+
+/** Same lock for many records, always taken in id order to avoid deadlocks. */
+export async function lockFeeRecords(
+  tx: Prisma.TransactionClient,
+  studentFeeRecordIds: string[],
+) {
+  await tx.$executeRaw`SELECT 1 FROM "student_fee_records" WHERE "id" = ANY(${studentFeeRecordIds}::uuid[]) ORDER BY "id" FOR UPDATE`;
+}

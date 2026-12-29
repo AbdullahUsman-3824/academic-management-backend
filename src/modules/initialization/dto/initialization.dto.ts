@@ -10,6 +10,8 @@ import {
   Max,
   Min,
   ValidateNested,
+  ArrayMaxSize,
+  MaxLength,
 } from 'class-validator';
 import {
   ACADEMIC_BATCH_STATUSES,
@@ -20,6 +22,7 @@ import {
 export class AcademicSessionDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(100)
   name!: string;
 
   @IsISO8601()
@@ -45,6 +48,7 @@ export class AcademicBatchDto {
 export class AcademicYearDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(100)
   name!: string;
 
   @IsISO8601()
@@ -64,5 +68,6 @@ export class AcademicYearDto {
   @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => AcademicSessionDto)
+  @ArrayMaxSize(100)
   sessions!: AcademicSessionDto[];
 }

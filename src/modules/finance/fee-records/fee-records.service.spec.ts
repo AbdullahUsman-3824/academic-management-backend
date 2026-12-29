@@ -400,3 +400,52 @@ describe('FeeRecordsService.assignSession', () => {
     expect(res.voucherError).toBeNull();
   });
 });
+
+describe('FeeRecordsService.split', () => {
+  const record = {
+    id: 'rec-1',
+    status: 'PENDING',
+    netAmount: '1000.00',
+    fineAmount: '0.00',
+    paidAmount: '0.00',
+    installments: [],
+  };
+  const build = (waiting: unknown) => {
+    const tx = {
+      $executeRaw: jest.fn(() => 1),
+      studentFeeRecord: {
+        findUnique: jest.fn(() => record),
+        findUniqueOrThrow: jest.fn(() => record),
+        update: jest.fn(() => record),
+      },
+      paymentRecord: { findFirst: jest.fn(() => waiting) },
+      feeInstallment: { create: jest.fn(), findMany: jest.fn(() => []) },
+      auditLog: { create: jest.fn() },
+    };
+    const prisma = {
+      $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)),
+    };
+    const service = new FeeRecordsService(
+      prisma as unknown as PrismaService,
+      {} as VouchersService,
+    );
+    return { service, tx };
+  };
+
+  it('locks the record before reading the balance it splits', async () => {
+    const { service, tx } = build(null);
+    await service.split('rec-1', { count: 2 });
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.studentFeeRecord.findUnique.mock.invocationCallOrder[0],
+    );
+    expect(tx.feeInstallment.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses while a payment waits for approval', async () => {
+    const { service, tx } = build({ id: 'pay-1' });
+    await expect(service.split('rec-1', { count: 2 })).rejects.toThrow(
+      'waiting for approval',
+    );
+    expect(tx.feeInstallment.create).not.toHaveBeenCalled();
+  });
+});

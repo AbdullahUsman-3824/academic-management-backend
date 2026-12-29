@@ -9,6 +9,7 @@ import {
   FeePlanStatus,
   FeeRecordStatus,
   InstallmentStatus,
+  PaymentStatus,
   VoucherStatus,
 } from '../../../generated/prisma/enums';
 import { QueryFeeRecordsDto } from './dto/query-fee-records.dto';
@@ -31,6 +32,7 @@ import {
   type ComponentRow,
 } from '../common/structure.util';
 import { auditEntry } from '../common/audit.util';
+import { lockFeeRecord } from '../common/fee-record-lock.util';
 import { startOfInstitutionDay } from '../../system-settings/institution-config.util';
 import { VouchersService } from '../vouchers/vouchers.service';
 
@@ -998,82 +1000,98 @@ export class FeeRecordsService {
    * 33,000 + 33,000 + 34,000), so the whole fee is always covered.
    */
   async split(recordId: string, dto: SplitInstallmentsDto, actorId?: string) {
-    const record = await this.prisma.studentFeeRecord.findUnique({
-      where: { id: recordId },
-      include: { installments: { orderBy: { sequence: 'asc' } } },
-    });
-    if (!record) throw new NotFoundException('Fee record not found');
-    if (record.status === FeeRecordStatus.CANCELLED) {
-      throw new BadRequestException('This fee record is cancelled');
-    }
-
-    const payablePaisa =
-      amountToPaisa(record.netAmount) + amountToPaisa(record.fineAmount);
-    const paidPaisa = amountToPaisa(record.paidAmount);
-    const outstandingPaisa = Math.max(0, payablePaisa - paidPaisa);
-    if (outstandingPaisa <= 0) {
-      throw new BadRequestException(
-        'Nothing is left to split — this fee is already paid.',
-      );
-    }
-
-    const frozen = record.installments.filter(
-      (i) =>
-        amountToPaisa(i.paidAmount) > 0 || i.status === InstallmentStatus.PAID,
-    );
-    const freeSlots = dto.count - frozen.length;
-    if (freeSlots <= 0) {
-      throw new BadRequestException(
-        `${frozen.length} installment(s) of this fee already have payments, so the plan cannot be reduced to ${dto.count} parts.`,
-      );
-    }
-
-    const frozenRemainingPaisa = frozen.reduce(
-      (sum, i) =>
-        sum +
-        Math.max(
-          0,
-          amountToPaisa(i.amount) +
-            amountToPaisa(i.fineAmount) -
-            amountToPaisa(i.paidAmount),
-        ),
-      0,
-    );
-    const toAllocatePaisa = Math.max(
-      0,
-      outstandingPaisa - frozenRemainingPaisa,
-    );
-
-    let parts: number[];
-    if (dto.amounts?.length) {
-      if (frozen.length > 0) {
-        throw new BadRequestException(
-          'Custom amounts are only possible while no installment has been paid.',
-        );
-      }
-      if (dto.amounts.length !== dto.count) {
-        throw new BadRequestException(
-          `Provide exactly ${dto.count} amounts, or none to split the fee evenly.`,
-        );
-      }
-      parts = dto.amounts.map((a) => amountToPaisa(a));
-      const sum = parts.reduce((a, b) => a + b, 0);
-      if (sum !== outstandingPaisa) {
-        throw new BadRequestException(
-          `The installments must add up to the outstanding fee (PKR ${paisaToAmount(
-            outstandingPaisa,
-          )}), not PKR ${paisaToAmount(sum)}.`,
-        );
-      }
-    } else {
-      parts = [
-        ...frozen.map((i) => amountToPaisa(i.amount)),
-        ...splitInstallmentsWhole(toAllocatePaisa, freeSlots),
-      ];
-    }
-
     return this.prisma.$transaction(
       async (tx) => {
+        // Read under the lock: a payment settling meanwhile would otherwise be
+        // re-planned as if it had never happened.
+        await lockFeeRecord(tx, recordId);
+        const record = await tx.studentFeeRecord.findUnique({
+          where: { id: recordId },
+          include: { installments: { orderBy: { sequence: 'asc' } } },
+        });
+        if (!record) throw new NotFoundException('Fee record not found');
+        if (record.status === FeeRecordStatus.CANCELLED) {
+          throw new BadRequestException('This fee record is cancelled');
+        }
+        // Re-planning could drop the installment a waiting payment belongs to.
+        const waiting = await tx.paymentRecord.findFirst({
+          where: {
+            studentFeeRecordId: recordId,
+            status: PaymentStatus.PENDING,
+          },
+          select: { id: true },
+        });
+        if (waiting) {
+          throw new BadRequestException(
+            'A payment for this fee is waiting for approval; verify or reject it first',
+          );
+        }
+
+        const payablePaisa =
+          amountToPaisa(record.netAmount) + amountToPaisa(record.fineAmount);
+        const paidPaisa = amountToPaisa(record.paidAmount);
+        const outstandingPaisa = Math.max(0, payablePaisa - paidPaisa);
+        if (outstandingPaisa <= 0) {
+          throw new BadRequestException(
+            'Nothing is left to split — this fee is already paid.',
+          );
+        }
+
+        const frozen = record.installments.filter(
+          (i) =>
+            amountToPaisa(i.paidAmount) > 0 || i.status === InstallmentStatus.PAID,
+        );
+        const freeSlots = dto.count - frozen.length;
+        if (freeSlots <= 0) {
+          throw new BadRequestException(
+            `${frozen.length} installment(s) of this fee already have payments, so the plan cannot be reduced to ${dto.count} parts.`,
+          );
+        }
+
+        const frozenRemainingPaisa = frozen.reduce(
+          (sum, i) =>
+            sum +
+            Math.max(
+              0,
+              amountToPaisa(i.amount) +
+                amountToPaisa(i.fineAmount) -
+                amountToPaisa(i.paidAmount),
+            ),
+          0,
+        );
+        const toAllocatePaisa = Math.max(
+          0,
+          outstandingPaisa - frozenRemainingPaisa,
+        );
+
+        let parts: number[];
+        if (dto.amounts?.length) {
+          if (frozen.length > 0) {
+            throw new BadRequestException(
+              'Custom amounts are only possible while no installment has been paid.',
+            );
+          }
+          if (dto.amounts.length !== dto.count) {
+            throw new BadRequestException(
+              `Provide exactly ${dto.count} amounts, or none to split the fee evenly.`,
+            );
+          }
+          parts = dto.amounts.map((a) => amountToPaisa(a));
+          const sum = parts.reduce((a, b) => a + b, 0);
+          if (sum !== outstandingPaisa) {
+            throw new BadRequestException(
+              `The installments must add up to the outstanding fee (PKR ${paisaToAmount(
+                outstandingPaisa,
+              )}), not PKR ${paisaToAmount(sum)}.`,
+            );
+          }
+        } else {
+          parts = [
+            ...frozen.map((i) => amountToPaisa(i.amount)),
+            ...splitInstallmentsWhole(toAllocatePaisa, freeSlots),
+          ];
+        }
+
         const kept = record.installments.slice(0, dto.count);
         const dropped = record.installments.slice(dto.count);
 

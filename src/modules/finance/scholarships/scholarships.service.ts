@@ -2,6 +2,8 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma } from '../../../generated/prisma/client';
@@ -9,6 +11,7 @@ import {
   ScholarshipType,
   ScholarshipScope,
   ScholarshipStatus,
+  FeePlanStatus,
   FeeRecordStatus,
   InstallmentStatus,
 } from '../../../generated/prisma/enums';
@@ -16,6 +19,7 @@ import { GrantScholarshipDto } from './dto/grant-scholarship.dto';
 import { UpdateScholarshipDto } from './dto/update-scholarship.dto';
 import { QueryScholarshipsDto } from './dto/query-scholarships.dto';
 import { auditEntry } from '../common/audit.util';
+import { lockFeeRecord } from '../common/fee-record-lock.util';
 import {
   amountToPaisa,
   paisaToAmount,
@@ -40,19 +44,23 @@ export class ScholarshipsService {
   async create(dto: GrantScholarshipDto, actorId?: string) {
     const student = await this.prisma.student.findUnique({
       where: { id: dto.studentId },
-      select: { id: true },
+      select: { id: true, batchId: true },
     });
     if (!student) throw new NotFoundException('Student not found');
 
     this.validateValue(dto.type, dto.value);
     const scope = dto.scope ?? ScholarshipScope.ALL_COMPONENTS;
     this.validateScope(scope, dto.componentCode);
+    await this.assertFixedWithinFee(this.prisma, student.batchId, {
+      type: dto.type,
+      value: dto.value,
+      scope,
+      componentCode: dto.componentCode,
+    });
     await this.assertSemesters(this.prisma, [
       dto.effectiveFromSemesterId,
       dto.effectiveUntilSemesterId,
     ]);
-
-    const status = dto.status ?? ScholarshipStatus.ACTIVE;
 
     return this.prisma.$transaction(
       async (tx) => {
@@ -70,10 +78,9 @@ export class ScholarshipsService {
             recurring: dto.recurring ?? true,
             effectiveFromSemesterId: dto.effectiveFromSemesterId ?? null,
             effectiveUntilSemesterId: dto.effectiveUntilSemesterId ?? null,
-            status,
+            // Takes effect only once a second person approves it.
+            status: ScholarshipStatus.PENDING,
             reason: dto.reason?.trim(),
-            approvedById: actorId ?? null,
-            approvedAt: status === ScholarshipStatus.ACTIVE ? new Date() : null,
           },
         });
 
@@ -92,11 +99,7 @@ export class ScholarshipsService {
           }),
         });
 
-        // The grant takes effect on the student's current fee immediately, so
-        // the "new payable amount" the finance user typed is what they see.
-        const appliedTo = await this.applyToCurrentRecord(tx, dto.studentId);
-
-        return { ...scholarship, appliedTo };
+        return scholarship;
       },
       { timeout: 30_000 },
     );
@@ -159,27 +162,46 @@ export class ScholarshipsService {
   async update(id: string, dto: UpdateScholarshipDto, actorId?: string) {
     const existing = await this.prisma.scholarship.findUnique({
       where: { id },
-      select: { id: true, type: true, scope: true },
+      select: {
+        id: true,
+        type: true,
+        value: true,
+        scope: true,
+        componentCode: true,
+        student: { select: { batchId: true } },
+      },
     });
     if (!existing) throw new NotFoundException('Scholarship not found');
 
-    if (dto.value !== undefined) {
-      this.validateValue(dto.type ?? existing.type, dto.value);
-    }
+    const componentCode =
+      dto.componentCode === undefined
+        ? existing.componentCode
+        : dto.componentCode;
     if (dto.scope !== undefined || dto.componentCode !== undefined) {
       this.validateScope(
         dto.scope ?? existing.scope,
-        dto.componentCode ?? undefined,
+        componentCode,
       );
     }
+    const type = dto.type ?? existing.type;
+    const value = dto.value ?? Number(existing.value);
+    this.validateValue(type, value);
+    await this.assertFixedWithinFee(this.prisma, existing.student.batchId, {
+      type,
+      value,
+      scope: dto.scope ?? existing.scope,
+      componentCode,
+    });
     await this.assertSemesters(this.prisma, [
       dto.effectiveFromSemesterId ?? undefined,
       dto.effectiveUntilSemesterId ?? undefined,
     ]);
 
     return this.prisma.$transaction(async (tx) => {
-      const scholarship = await tx.scholarship.update({
-        where: { id },
+      // An approved concession is fixed: change it by revoking and granting
+      // again, otherwise an edit would skip the approval.
+      const claimed = await tx.scholarship.updateMany({
+        where: { id, status: ScholarshipStatus.PENDING },
         data: {
           ...(dto.title !== undefined && { title: dto.title.trim() }),
           ...(dto.type !== undefined && { type: dto.type }),
@@ -195,14 +217,16 @@ export class ScholarshipsService {
           ...(dto.effectiveUntilSemesterId !== undefined && {
             effectiveUntilSemesterId: dto.effectiveUntilSemesterId ?? null,
           }),
-          ...(dto.status !== undefined && {
-            status: dto.status,
-            ...(dto.status === ScholarshipStatus.ACTIVE && {
-              approvedAt: new Date(),
-            }),
-          }),
           ...(dto.reason !== undefined && { reason: dto.reason?.trim() ?? null }),
         },
+      });
+      if (claimed.count !== 1) {
+        throw new BadRequestException(
+          'Only a scholarship waiting for approval can be edited; revoke it and grant a new one',
+        );
+      }
+      const scholarship = await tx.scholarship.findUniqueOrThrow({
+        where: { id },
       });
 
       await tx.auditLog.create({
@@ -273,6 +297,85 @@ export class ScholarshipsService {
     };
   }
 
+  // POST /finance/scholarships/:id/approve
+  /**
+   * Activate a pending scholarship and re-price the student's open fee. The
+   * audit log knows everyone who granted or edited it; none of them may
+   * approve it.
+   */
+  async approve(id: string, actorId?: string) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await this.decide(tx, id, {
+          status: ScholarshipStatus.ACTIVE,
+          approvedById: actorId ?? null,
+          approvedAt: new Date(),
+        });
+
+        const ownWork = actorId
+          ? await tx.auditLog.findFirst({
+              where: {
+                entity: 'Scholarship',
+                entityId: id,
+                action: { in: ['grant', 'update'] },
+                actorId,
+              },
+              select: { id: true },
+            })
+          : null;
+        if (!actorId || ownWork) {
+          throw new ForbiddenException(
+            'You granted or edited this scholarship, so another person must approve it',
+          );
+        }
+
+        const scholarship = await tx.scholarship.findUniqueOrThrow({
+          where: { id },
+          include: { student: { select: { batchId: true } } },
+        });
+        this.validateValue(scholarship.type, Number(scholarship.value));
+        await this.assertFixedWithinFee(tx, scholarship.student.batchId, {
+          type: scholarship.type,
+          value: Number(scholarship.value),
+          scope: scholarship.scope,
+          componentCode: scholarship.componentCode,
+        });
+
+        await tx.auditLog.create({
+          data: auditEntry({
+            entity: 'Scholarship',
+            entityId: id,
+            action: 'approve',
+            actorId,
+            amount: scholarship.value.toString(),
+          }),
+        });
+        const appliedTo = await this.applyToCurrentRecord(
+          tx,
+          scholarship.studentId,
+        );
+        return { ...scholarship, appliedTo };
+      },
+      { timeout: 30_000 },
+    );
+  }
+
+  // POST /finance/scholarships/:id/reject
+  async reject(id: string, actorId?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      await this.decide(tx, id, { status: ScholarshipStatus.REJECTED });
+      await tx.auditLog.create({
+        data: auditEntry({
+          entity: 'Scholarship',
+          entityId: id,
+          action: 'reject',
+          actorId,
+        }),
+      });
+      return tx.scholarship.findUniqueOrThrow({ where: { id } });
+    });
+  }
+
   // POST /finance/scholarships/:id/revoke
   async revoke(id: string, actorId?: string) {
     const existing = await this.prisma.scholarship.findUnique({
@@ -301,6 +404,66 @@ export class ScholarshipsService {
   // ==========================================
   // PRIVATE HELPER METHODS
   // ==========================================
+
+  /** Move a scholarship out of PENDING exactly once. */
+  private async decide(
+    tx: TxClient,
+    id: string,
+    data: Prisma.ScholarshipUncheckedUpdateManyInput,
+  ) {
+    const claimed = await tx.scholarship.updateMany({
+      where: { id, status: ScholarshipStatus.PENDING },
+      data,
+    });
+    if (claimed.count === 1) return;
+    const existing = await tx.scholarship.findUnique({
+      where: { id },
+      select: { status: true },
+    });
+    if (!existing) throw new NotFoundException('Scholarship not found');
+    throw new ConflictException(
+      `This scholarship is already ${existing.status.toLowerCase()}`,
+    );
+  }
+
+  /**
+   * A fixed concession may not exceed what it discounts: the batch's largest
+   * semester fee, or the one component it is scoped to. A batch without an
+   * active plan has nothing to compare with yet; approval checks again.
+   */
+  private async assertFixedWithinFee(
+    client: TxClient,
+    batchId: string,
+    grant: {
+      type: ScholarshipType;
+      value: number;
+      scope: ScholarshipScope;
+      componentCode?: string | null;
+    },
+  ) {
+    if (grant.type !== ScholarshipType.FIXED) return;
+    const plan = await client.batchFeePlan.findFirst({
+      where: { batchId, status: FeePlanStatus.ACTIVE },
+      orderBy: { createdAt: 'desc' },
+      select: { components: { select: { code: true, name: true, amount: true } } },
+    });
+    if (!plan) return;
+
+    const key = grant.componentCode?.trim().toLowerCase();
+    const limitPaisa = plan.components
+      .filter(
+        (c) =>
+          grant.scope !== ScholarshipScope.COMPONENT ||
+          c.code.trim().toLowerCase() === key ||
+          c.name.trim().toLowerCase() === key,
+      )
+      .reduce((sum, c) => sum + amountToPaisa(c.amount), 0);
+    if (amountToPaisa(grant.value) > limitPaisa) {
+      throw new BadRequestException(
+        `A fixed scholarship cannot exceed the fee it applies to (${paisaToAmount(limitPaisa)} PKR)`,
+      );
+    }
+  }
 
   private validateValue(type: ScholarshipType, value: number) {
     if (type === ScholarshipType.PERCENTAGE && (value < 0 || value > 100)) {
@@ -349,7 +512,7 @@ export class ScholarshipsService {
    * unpaid ones; paid/partial installments are left untouched.
    */
   private async applyToCurrentRecord(tx: TxClient, studentId: string) {
-    const record = await tx.studentFeeRecord.findFirst({
+    const open = await tx.studentFeeRecord.findFirst({
       where: {
         studentId,
         status: {
@@ -361,6 +524,15 @@ export class ScholarshipsService {
         },
       },
       orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    });
+    if (!open) return null;
+
+    // Read the balance only after the lock, so a payment settling at the same
+    // time is not overwritten.
+    await lockFeeRecord(tx, open.id);
+    const record = await tx.studentFeeRecord.findUniqueOrThrow({
+      where: { id: open.id },
       include: {
         installments: { orderBy: { sequence: 'asc' } },
         studentAcademicRecord: {
@@ -368,7 +540,6 @@ export class ScholarshipsService {
         },
       },
     });
-    if (!record) return null;
 
     const semesterNumber = record.studentAcademicRecord?.semester?.number;
     const scholarships = await tx.scholarship.findMany({

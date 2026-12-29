@@ -32,7 +32,7 @@ export class ScholarshipsController {
   @HttpCode(HttpStatus.CREATED)
   async grant(@Body() dto: GrantScholarshipDto, @CurrentUser() user: SafeUser) {
     const data = await this.service.create(dto, user.id);
-    return { success: true, message: 'Scholarship granted', data };
+    return { success: true, message: 'Scholarship sent for approval', data };
   }
 
   // Get All Scholarships
@@ -69,6 +69,28 @@ export class ScholarshipsController {
   ) {
     const data = await this.service.update(id, dto, user.id);
     return { success: true, message: 'Scholarship updated', data };
+  }
+
+  // Approve Scholarship
+  @RequirePermissions(PERMISSIONS.SCHOLARSHIP_UPDATE)
+  @Post(':id/approve')
+  async approve(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.approve(id, user.id);
+    return { success: true, message: 'Scholarship approved', data };
+  }
+
+  // Reject Scholarship
+  @RequirePermissions(PERMISSIONS.SCHOLARSHIP_UPDATE)
+  @Post(':id/reject')
+  async reject(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.reject(id, user.id);
+    return { success: true, message: 'Scholarship rejected', data };
   }
 
   // Revoke Scholarship

@@ -1,3 +1,4 @@
+import { IsProfileImage } from '../../../../common/validators/is-profile-image.decorator';
 import {
   IsString,
   IsOptional,
@@ -16,14 +17,17 @@ export class UpdateStudentDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   firstName?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   middleName?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   lastName?: string;
 
   @IsOptional()
@@ -40,39 +44,46 @@ export class UpdateStudentDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(20)
   cnic?: string;
 
   @IsOptional()
-  @IsString()
-  @MaxLength(3_000_000)
+  @IsProfileImage()
   profileImageUrl?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(30)
   phone?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   address?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   city?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   guardianName?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   guardianRelation?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(30)
   guardianPhone?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(20)
   guardianCnic?: string;
 
   @IsOptional()

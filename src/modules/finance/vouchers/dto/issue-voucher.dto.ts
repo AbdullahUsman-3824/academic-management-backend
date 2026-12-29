@@ -6,6 +6,7 @@ import {
   IsDateString,
   Min,
   MaxLength,
+  Max,
 } from 'class-validator';
 
 /**
@@ -27,6 +28,7 @@ export class IssueVoucherDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
+  @Max(9_999_999_999.99)
   fineAmount?: number;
 
   @IsOptional()

@@ -2,8 +2,9 @@ import type { Logger } from '@nestjs/common';
 import type { CorsOptions } from '@nestjs/common/interfaces/external/cors-options.interface';
 
 type CorsRequest = { method?: string; headers: { origin?: string } };
-type CorsOptionsCallback = (err: Error | null, options?: CorsOptions) => void;
+type CorsOptionsCallback = (err: Error | null, options: CorsOptions) => void;
 
+const DENY: CorsOptions = { origin: false };
 const SAFE_METHODS = new Set(['GET', 'HEAD']);
 
 /**
@@ -29,7 +30,10 @@ export function createCorsOptionsDelegate(
       if (!isProduction || SAFE_METHODS.has(method)) {
         callback(null, { origin: true, credentials: true });
       } else {
-        callback(new Error('CORS: request has no Origin header, rejected'));
+        callback(
+          new Error('CORS: request has no Origin header, rejected'),
+          DENY,
+        );
       }
       return;
     }
@@ -40,7 +44,10 @@ export function createCorsOptionsDelegate(
       callback(null, { origin: true, credentials: true });
     } else {
       logger.warn(`CORS: blocked request from origin "${requestOrigin}"`);
-      callback(new Error(`CORS: origin "${requestOrigin}" not allowed`));
+      callback(
+        new Error(`CORS: origin "${requestOrigin}" not allowed`),
+        DENY,
+      );
     }
   };
 }

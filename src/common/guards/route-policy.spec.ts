@@ -1,5 +1,6 @@
 import { PATH_METADATA } from '@nestjs/common/constants';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { ALLOW_DURING_PASSWORD_CHANGE_KEY } from '../decorators/allow-during-password-change.decorator';
 import { PERMISSIONS_KEY } from '../decorators/require-permissions.decorator';
 import { PERMISSIONS } from '../constants/permissions';
 import { ROLE_PERMISSION_MAP } from '../constants/role-permission-map';
@@ -98,6 +99,7 @@ const AUTH_ONLY_ALLOWLIST = new Set([
 type Handler = {
   id: string;
   isPublic: boolean;
+  allowedDuringPasswordChange: boolean;
   permissions: unknown[];
 };
 
@@ -127,6 +129,9 @@ function collectHandlers(): Handler[] {
       handlers.push({
         id: `${controller.name}.${key}`,
         isPublic,
+        allowedDuringPasswordChange:
+          Reflect.getMetadata(ALLOW_DURING_PASSWORD_CHANGE_KEY, method) ===
+          true,
         permissions: perms,
       });
     }
@@ -182,6 +187,15 @@ describe('Route security policy', () => {
     const registered = new Set<string>(CONTROLLERS.map((c) => c.name));
     expect(declared.length).toBeGreaterThan(0);
     expect(declared.filter((name) => !registered.has(name))).toEqual([]);
+  });
+
+  it('opens only session routes while a password change is pending', () => {
+    const open = handlers.filter((h) => h.allowedDuringPasswordChange);
+    expect(open.map((h) => h.id).sort()).toEqual([
+      'AuthController.getMe',
+      'AuthController.logout',
+      'AuthController.updatePassword',
+    ]);
   });
 
   it('marks @Public() ONLY on the approved allowlist', () => {

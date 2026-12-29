@@ -1,4 +1,13 @@
-import { IsString, IsUUID, IsNumber, IsOptional, IsDateString, Min } from 'class-validator';
+import {
+  IsString,
+  IsUUID,
+  IsNumber,
+  IsOptional,
+  IsDateString,
+  Min,
+  Max,
+  MaxLength,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class CreateAssessmentDto {
@@ -9,11 +18,13 @@ export class CreateAssessmentDto {
   assessmentCategoryId: string;
 
   @IsString()
+  @MaxLength(200)
   title: string;
 
   @IsNumber()
   @Type(() => Number)
   @Min(0)
+  @Max(1_000)
   totalMarks: number;
 
   @IsOptional()
@@ -24,12 +35,14 @@ export class CreateAssessmentDto {
 export class UpdateAssessmentDto {
   @IsOptional()
   @IsString()
+  @MaxLength(200)
   title?: string;
 
   @IsOptional()
   @IsNumber()
   @Type(() => Number)
   @Min(0)
+  @Max(1_000)
   totalMarks?: number;
 
   @IsOptional()

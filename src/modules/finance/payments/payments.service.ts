@@ -2,11 +2,11 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma, PaymentRecord } from '../../../generated/prisma/client';
 import {
-  PaymentMethod,
   PaymentStatus,
   VoucherStatus,
   InstallmentStatus,
@@ -17,9 +17,15 @@ import { QueryPaymentsDto } from './dto/query-payments.dto';
 import { amountToPaisa, paisaToAmount } from '../common/money.util';
 import { auditEntry } from '../common/audit.util';
 import { lockFeeRecord } from '../common/fee-record-lock.util';
-import { startOfInstitutionDay } from '../../system-settings/institution-config.util';
+import { assertFineWithinCap } from '../common/voucher.util';
+import {
+  institutionDayFormatter,
+  startOfInstitutionDay,
+} from '../../system-settings/institution-config.util';
 
 type Tx = Prisma.TransactionClient;
+
+const MAX_BACKDATE_MS = 365 * 24 * 60 * 60 * 1000;
 
 function deriveStatus(
   paidPaisa: number,
@@ -53,17 +59,8 @@ export class PaymentsService {
         throw new BadRequestException('Fee record is cancelled');
       }
 
-      // Finance may add a late fine while taking this payment. Fold it into the
-      // fee record's fine first, so the remaining-balance guard below (and the
-      // CASH settlement, which re-reads the row) already account for it.
-      let recordFinePaisa = amountToPaisa(record.fineAmount);
-      if (dto.fineAmount && dto.fineAmount > 0) {
-        recordFinePaisa += amountToPaisa(dto.fineAmount);
-        await tx.studentFeeRecord.update({
-          where: { id: record.id },
-          data: { fineAmount: paisaToAmount(recordFinePaisa) },
-        });
-      }
+      const paidAt = new Date(dto.paidAt);
+      await this.assertPaidAt(tx, paidAt);
 
       let effectiveInstallmentId: string | null = dto.installmentId ?? null;
 
@@ -84,41 +81,74 @@ export class PaymentsService {
         effectiveInstallmentId = effectiveInstallmentId ?? voucher.installmentId;
       }
 
-      if (effectiveInstallmentId) {
-        const inst = record.installments.find((i) => i.id === effectiveInstallmentId);
-        if (!inst) {
-          throw new BadRequestException('Installment does not belong to this fee record');
-        }
-        if (inst.status === InstallmentStatus.PAID) {
-          throw new BadRequestException('That installment is already paid');
-        }
+      const installment = effectiveInstallmentId
+        ? record.installments.find((i) => i.id === effectiveInstallmentId)
+        : null;
+      if (installment === undefined) {
+        throw new BadRequestException('Installment does not belong to this fee record');
+      }
+      if (installment?.status === InstallmentStatus.PAID) {
+        throw new BadRequestException('That installment is already paid');
       }
 
-      // Over-payment guard against the effective target's remaining balance.
-      const amountPaisa = amountToPaisa(dto.amount);
-      let remainingPaisa: number;
-      if (effectiveInstallmentId) {
-        const inst = record.installments.find((i) => i.id === effectiveInstallmentId)!;
-        remainingPaisa =
-          amountToPaisa(inst.amount) +
-          amountToPaisa(inst.fineAmount) -
-          amountToPaisa(inst.paidAmount);
-      } else {
-        remainingPaisa =
-          amountToPaisa(record.netAmount) +
-          recordFinePaisa -
-          amountToPaisa(record.paidAmount);
+      // Finance may add a late fine while taking this payment. Save it on the
+      // payment's target first, so the remaining-balance guard below and the
+      // later settlement both account for it.
+      const target = installment ?? record;
+      let targetFinePaisa = amountToPaisa(target.fineAmount);
+      if (dto.fineAmount && dto.fineAmount > 0) {
+        const addedPaisa = amountToPaisa(dto.fineAmount);
+        assertFineWithinCap(
+          record.fineCap,
+          targetFinePaisa + addedPaisa,
+          targetFinePaisa,
+        );
+        targetFinePaisa += addedPaisa;
+        if (installment) {
+          await tx.feeInstallment.update({
+            where: { id: installment.id },
+            data: { fineAmount: paisaToAmount(targetFinePaisa) },
+          });
+        }
+        await tx.studentFeeRecord.update({
+          where: { id: record.id },
+          data: {
+            fineAmount: paisaToAmount(
+              amountToPaisa(record.fineAmount) + addedPaisa,
+            ),
+          },
+        });
       }
-      if (amountPaisa > remainingPaisa) {
+
+      // Over-payment guard against the target's remaining balance. Payments
+      // still waiting for approval count too, so the same money recorded twice
+      // is refused here instead of surprising the approver.
+      const waiting = await tx.paymentRecord.findMany({
+        where: {
+          studentFeeRecordId: record.id,
+          status: PaymentStatus.PENDING,
+          ...(installment && { installmentId: installment.id }),
+        },
+        select: { amount: true },
+      });
+      const waitingPaisa = waiting.reduce(
+        (sum, p) => sum + amountToPaisa(p.amount),
+        0,
+      );
+      const remainingPaisa =
+        amountToPaisa(installment?.amount ?? record.netAmount) +
+        targetFinePaisa -
+        amountToPaisa(target.paidAmount) -
+        waitingPaisa;
+      if (amountToPaisa(dto.amount) > remainingPaisa) {
         throw new BadRequestException(
-          `Payment exceeds the remaining due (${paisaToAmount(Math.max(0, remainingPaisa))} PKR)`,
+          `Payment exceeds the remaining due (${paisaToAmount(Math.max(0, remainingPaisa))} PKR${
+            waitingPaisa > 0
+              ? `, after ${paisaToAmount(waitingPaisa)} PKR waiting for approval`
+              : ''
+          })`,
         );
       }
-
-      const initialStatus =
-        dto.method === PaymentMethod.CASH
-          ? PaymentStatus.VERIFIED
-          : PaymentStatus.PENDING;
 
       const payment = await tx.paymentRecord.create({
         data: {
@@ -130,30 +160,23 @@ export class PaymentsService {
           transactionRef: dto.transactionRef,
           bankName: dto.bankName,
           attachmentUrl: dto.attachmentUrl,
-          paidAt: new Date(dto.paidAt),
+          paidAt,
           receivedById: actorId ?? null,
           receivedByName,
-          status: initialStatus,
-          ...(initialStatus === PaymentStatus.VERIFIED && {
-            verifiedById: actorId ?? null,
-            verifiedAt: new Date(),
-          }),
+          // Every method, cash included, waits for a second person to verify.
+          status: PaymentStatus.PENDING,
           remarks: dto.remarks,
         },
       });
-
-      if (initialStatus === PaymentStatus.VERIFIED) {
-        await this.settle(tx, payment, 1);
-      }
 
       await tx.auditLog.create({
         data: auditEntry({
           entity: 'PaymentRecord',
           entityId: payment.id,
-          action: initialStatus === PaymentStatus.VERIFIED ? 'record_verified' : 'record',
+          action: 'record',
           actorId,
           amount: dto.amount,
-          afterJson: { method: dto.method, status: initialStatus },
+          afterJson: { method: dto.method, status: PaymentStatus.PENDING },
         }),
       });
 
@@ -245,6 +268,51 @@ export class PaymentsService {
       select: { username: true },
     });
     return actor?.username ?? null;
+  }
+
+  // Collections are reported by paidAt, so it must be a plausible day.
+  private async assertPaidAt(tx: Tx, paidAt: Date) {
+    const now = new Date();
+    const dayOf = await institutionDayFormatter(tx);
+    if (dayOf(paidAt) > dayOf(now)) {
+      throw new BadRequestException('The payment date cannot be in the future');
+    }
+    if (now.getTime() - paidAt.getTime() > MAX_BACKDATE_MS) {
+      throw new BadRequestException(
+        'The payment date cannot be more than a year ago',
+      );
+    }
+  }
+
+  // The balance may have shrunk since the payment was recorded.
+  private async assertStillOwed(
+    tx: Tx,
+    payment: {
+      studentFeeRecordId: string;
+      installmentId: string | null;
+      amount: Prisma.Decimal | string | number;
+    },
+  ) {
+    const record = await tx.studentFeeRecord.findUniqueOrThrow({
+      where: { id: payment.studentFeeRecordId },
+      select: { netAmount: true, fineAmount: true, paidAmount: true },
+    });
+    const installment = payment.installmentId
+      ? await tx.feeInstallment.findUniqueOrThrow({
+          where: { id: payment.installmentId },
+          select: { amount: true, fineAmount: true, paidAmount: true },
+        })
+      : null;
+    const target = installment ?? record;
+    const remainingPaisa =
+      amountToPaisa(installment?.amount ?? record.netAmount) +
+      amountToPaisa(target.fineAmount) -
+      amountToPaisa(target.paidAmount);
+    if (amountToPaisa(payment.amount) > remainingPaisa) {
+      throw new BadRequestException(
+        `Only ${paisaToAmount(Math.max(0, remainingPaisa))} PKR is still due; reject this payment and record the correct amount`,
+      );
+    }
   }
 
   /**
@@ -390,6 +458,16 @@ export class PaymentsService {
         );
       }
 
+      // Maker-checker: whoever took the money never confirms it.
+      if (
+        to === PaymentStatus.VERIFIED &&
+        (!actorId || payment.receivedById === actorId)
+      ) {
+        throw new ForbiddenException(
+          'You recorded this payment, so another person must verify it',
+        );
+      }
+
       await lockFeeRecord(tx, payment.studentFeeRecordId);
 
       const now = new Date();
@@ -423,6 +501,9 @@ export class PaymentsService {
         where: { id },
       });
 
+      if (to === PaymentStatus.VERIFIED) {
+        await this.assertStillOwed(tx, updated);
+      }
       if (sign) await this.settle(tx, updated, sign);
 
       await tx.auditLog.create({

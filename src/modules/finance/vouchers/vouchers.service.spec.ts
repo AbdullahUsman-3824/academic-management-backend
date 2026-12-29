@@ -60,9 +60,25 @@ function buildPrisma(opts: {
   voucher?: unknown;
   liveVouchers?: unknown[];
   latestVoucherNo?: string;
+  waitingPayment?: unknown;
 } = {}) {
+  const voucherReads = {
+    findUnique: jest.fn(() => ('voucher' in opts ? opts.voucher : null)),
+    findUniqueOrThrow: jest.fn(() => opts.voucher),
+    findFirst: jest.fn((args?: { where?: { voucherNo?: unknown } }) => {
+      if (!args?.where?.voucherNo) return opts.liveVouchers?.[0] ?? null;
+      return opts.latestVoucherNo ? { voucherNo: opts.latestVoucherNo } : null;
+    }),
+    findMany: jest.fn(() => Promise.resolve(opts.liveVouchers ?? [])),
+  };
+  const findRecords = jest.fn(() =>
+    Promise.resolve('records' in opts ? opts.records : [makeRecord()]),
+  );
   const tx = {
+    paymentRecord: { findFirst: jest.fn(() => opts.waitingPayment ?? null) },
     feeVoucher: {
+      ...voucherReads,
+      createMany: jest.fn(() => Promise.resolve({ count: 0 })),
       create: jest.fn(({ data }: { data: Record<string, unknown> }) => ({
         id: 'v-1',
         ...data,
@@ -80,6 +96,7 @@ function buildPrisma(opts: {
       findUnique: jest.fn(() =>
         'record' in opts ? opts.record : makeRecord(),
       ),
+      findMany: findRecords,
       update: jest.fn(({ data }: { data: unknown }) => data),
     },
     auditLog: { create: jest.fn(({ data }: { data: unknown }) => data) },
@@ -90,23 +107,13 @@ function buildPrisma(opts: {
       findUnique: jest.fn(() =>
         'record' in opts ? opts.record : makeRecord(),
       ),
-      findMany: jest.fn(() =>
-        Promise.resolve('records' in opts ? opts.records : [makeRecord()]),
-      ),
+      findMany: findRecords,
     },
     user: {
       findUnique: jest.fn(() => ({ username: 'finance' })),
     },
     feeVoucher: {
-      findUnique: jest.fn(() => ('voucher' in opts ? opts.voucher : null)),
-      findFirst: jest.fn(
-        (args?: { where?: { voucherNo?: unknown } }) =>
-          args?.where?.voucherNo && opts.latestVoucherNo
-            ? { voucherNo: opts.latestVoucherNo }
-            : null,
-      ),
-      findMany: jest.fn(() => Promise.resolve(opts.liveVouchers ?? [])),
-      createMany: jest.fn(() => Promise.resolve({ count: 0 })),
+      ...voucherReads,
       updateMany: jest.fn(() => Promise.resolve({ count: 0 })),
     },
     $transaction: jest.fn(
@@ -196,6 +203,76 @@ describe('VouchersService.issue', () => {
   });
 });
 
+describe('VouchersService fine cap', () => {
+  const capped = makeRecord({ fineCap: '100.00' });
+  const voucher = {
+    id: 'v-1',
+    status: 'EXPIRED',
+    amountDue: '1000.00',
+    fineAmount: '0.00',
+    studentFeeRecordId: 'rec-1',
+    installmentId: null,
+    installment: null,
+    dueDate: new Date('2027-01-10T00:00:00.000Z'),
+    studentFeeRecord: capped,
+  };
+  const fine = (fineAmount: number) => ({ dueDate: '2027-02-15', fineAmount });
+
+  it.each([
+    [
+      'issue',
+      (s: VouchersService, amount: number) =>
+        s.issue({ studentFeeRecordId: 'rec-1', ...fine(amount) }),
+    ],
+    [
+      'reissue',
+      (s: VouchersService, amount: number) => s.reissue('v-1', fine(amount)),
+    ],
+    [
+      'applyFine',
+      (s: VouchersService, amount: number) =>
+        s.applyFine('v-1', { fineAmount: amount }),
+    ],
+  ])('%s refuses a typed fine above the cap', async (_name, call) => {
+    const { prisma } = buildPrisma({ record: capped, voucher });
+    const service = new VouchersService(prisma);
+    await expect(call(service, 100.01)).rejects.toThrow('cap');
+    await expect(call(service, 100)).resolves.toBeDefined();
+  });
+});
+
+describe('VouchersService concurrency', () => {
+  it('looks for a live challan only after locking the record', async () => {
+    const { prisma, tx } = buildPrisma({
+      liveVouchers: [{ voucherNo: 'LAW-2027-0000001' }],
+    });
+    await expect(
+      new VouchersService(prisma).issue({
+        studentFeeRecordId: 'rec-1',
+        dueDate: '2027-01-15',
+      }),
+    ).rejects.toThrow('LAW-2027-0000001');
+    // The other lookup only finds the last used challan number.
+    const { calls, invocationCallOrder } = tx.feeVoucher.findFirst.mock;
+    const liveCheck = calls.findIndex(([args]) => !args?.where?.voucherNo);
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      invocationCallOrder[liveCheck],
+    );
+    expect(tx.feeVoucher.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps a challan whose payment is waiting for approval', async () => {
+    const { prisma, tx } = buildPrisma({
+      voucher: { id: 'v-1', status: 'ISSUED', studentFeeRecordId: 'rec-1' },
+      waitingPayment: { id: 'pay-1' },
+    });
+    await expect(new VouchersService(prisma).cancel('v-1')).rejects.toThrow(
+      'waiting for approval',
+    );
+    expect(tx.feeVoucher.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('VouchersService.reissue', () => {
   it('refuses to reissue a PAID challan', async () => {
     const { prisma } = buildPrisma({
@@ -265,7 +342,10 @@ describe('VouchersService.findAll', () => {
       studentFeeRecord: record,
     };
     const rows = [
-      { ...base, id: 'full', installment: null, payments: [{ amount: '400.00' }] },
+      { ...base, id: 'full', installment: null, payments: [
+          { amount: '400.00', status: 'VERIFIED' },
+          { amount: '100.00', status: 'PENDING' },
+        ] },
       {
         ...base,
         id: 'inst',
@@ -281,6 +361,7 @@ describe('VouchersService.findAll', () => {
 
     expect(data[0]).toMatchObject({
       receivedAmount: '400.00',
+      pendingAmount: '100.00',
       remainingAmount: '650.00',
     });
     expect(data[1]).toMatchObject({
@@ -391,7 +472,7 @@ describe('VouchersService.reissue late fine', () => {
 
 describe('VouchersService.issueForRecords', () => {
   it('issues only the current installment and numbers it after the highest used number', async () => {
-    const { prisma } = buildPrisma({
+    const { prisma, tx } = buildPrisma({
       records: [
         makeRecord({
           studentId: 'stu-1',
@@ -406,10 +487,12 @@ describe('VouchersService.issueForRecords', () => {
     const res = await service.issueForRecords(['rec-1'], new Date('2027-01-15'), 'finance-1');
 
     expect(res.issued).toBe(1);
-    const createMany = (
-      prisma.feeVoucher as unknown as { createMany: jest.Mock }
-    ).createMany;
-    const [{ data: rows }] = createMany.mock.calls[0] as [{ data: Array<{
+    const { createMany } = tx.feeVoucher;
+    // Locked before looking for live challans, or two runs could both issue.
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.feeVoucher.findMany.mock.invocationCallOrder[0],
+    );
+    const [{ data: rows }] = createMany.mock.calls[0] as unknown as [{ data: Array<{
       installmentId: string | null;
       voucherNo: string;
       dueDate: Date;

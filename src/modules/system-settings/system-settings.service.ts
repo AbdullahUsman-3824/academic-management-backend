@@ -124,7 +124,9 @@ export class SystemSettingsService {
     if (!definition) throw new NotFoundException(`Unknown system setting: ${key}`);
     if (definition.type === 'boolean' && typeof value !== 'boolean') throw new BadRequestException(`${key} must be a boolean`);
     if (definition.type === 'number' && (typeof value !== 'number' || !Number.isInteger(value) || value < (definition.min ?? 0))) throw new BadRequestException(`${key} must be an integer of at least ${definition.min ?? 0}`);
+    if (definition.max !== undefined && (value as number) > definition.max) throw new BadRequestException(`${key} must be at most ${definition.max}`);
     if (definition.type === 'string' && typeof value !== 'string') throw new BadRequestException(`${key} must be a string`);
+    if (typeof value === 'string' && value.length > (definition.secret ? 128 : 500)) throw new BadRequestException(`${key} is too long`);
     if (key === 'institution.contactEmail' && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value as string)) throw new BadRequestException('Contact email is invalid');
     if (key === 'institution.websiteUrl' && value) { try { const url = new URL(value as string); if (!['http:', 'https:'].includes(url.protocol)) throw new Error(); } catch { throw new BadRequestException('Website URL must be a valid HTTP or HTTPS URL'); } }
     if (key === 'institution.timezone') { try { new Intl.DateTimeFormat('en', { timeZone: value as string }); } catch { throw new BadRequestException('Timezone must be a valid IANA timezone'); } }

@@ -4,8 +4,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import ExcelJS from 'exceljs';
 import type { CellValue } from 'exceljs';
+import { loadWorkbook } from '../../../common/spreadsheet/load-workbook';
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma } from '../../../generated/prisma/client';
 import {
@@ -172,13 +172,7 @@ export class ResultsService {
   ): Promise<BulkResultImportSummary> {
     this.assertValidUpload(file);
 
-    const workbook = new ExcelJS.Workbook();
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-      await workbook.xlsx.load(file.buffer as any);
-    } catch {
-      throw new BadRequestException('Unable to read the Excel file');
-    }
+    const workbook = await loadWorkbook(file.buffer);
     if (workbook.worksheets.length === 0) {
       throw new BadRequestException('Excel file is empty');
     }

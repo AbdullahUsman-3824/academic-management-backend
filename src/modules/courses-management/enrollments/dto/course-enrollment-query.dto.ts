@@ -9,6 +9,7 @@ import {
   IsUUID,
   Max,
   Min,
+  MaxLength,
 } from 'class-validator';
 import { CourseEnrollmentStatus } from '../../../../generated/prisma/enums';
 
@@ -23,6 +24,7 @@ export class CourseEnrollmentListQueryDto {
 export class EnrollmentRosterQueryDto {
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   @IsOptional()
@@ -33,6 +35,7 @@ export class EnrollmentRosterQueryDto {
   @IsInt()
   @Min(1)
   @Type(() => Number)
+  @Max(100_000)
   page?: number;
 
   @IsOptional()
@@ -61,6 +64,7 @@ export class StudentCourseEnrollmentsQueryDto {
   @IsInt()
   @Min(1)
   @Type(() => Number)
+  @Max(100_000)
   page?: number;
 
   @IsOptional()

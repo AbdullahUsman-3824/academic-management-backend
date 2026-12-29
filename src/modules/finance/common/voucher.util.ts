@@ -1,4 +1,5 @@
-import { amountToPaisa } from './money.util';
+import { BadRequestException } from '@nestjs/common';
+import { amountToPaisa, paisaToAmount } from './money.util';
 
 /**
  * Challan / voucher numbering, e.g. LAW-2027-0000042. The sequence is a
@@ -38,4 +39,22 @@ export function computeFinePaisa(input: FineInput): number {
     fine = Math.min(fine, amountToPaisa(input.fineCap));
   }
   return fine;
+}
+
+/**
+ * A fine typed by the finance desk obeys the plan's cap like a computed one.
+ * A fine already owed above the cap may be kept, never raised.
+ */
+export function assertFineWithinCap(
+  fineCap: { toString(): string } | null | undefined,
+  finePaisa: number,
+  alreadyOwedPaisa: number,
+): void {
+  if (fineCap == null) return;
+  const limitPaisa = Math.max(amountToPaisa(fineCap), alreadyOwedPaisa);
+  if (finePaisa > limitPaisa) {
+    throw new BadRequestException(
+      `The late fine cannot exceed the fee plan's cap (${paisaToAmount(limitPaisa)} PKR)`,
+    );
+  }
 }

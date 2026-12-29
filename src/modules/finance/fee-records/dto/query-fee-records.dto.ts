@@ -5,6 +5,8 @@ import {
   IsUUID,
   IsString,
   Min,
+  Max,
+  MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { FeeRecordStatus } from '../../../../generated/prisma/enums';
@@ -14,12 +16,14 @@ export class QueryFeeRecordsDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(100_000)
   page?: number = 1;
 
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(1_000)
   limit?: number = 20;
 
   @IsOptional()
@@ -54,5 +58,6 @@ export class QueryFeeRecordsDto {
   // student-management list).
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 }

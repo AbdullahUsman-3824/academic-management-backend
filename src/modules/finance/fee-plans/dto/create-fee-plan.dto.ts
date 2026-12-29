@@ -10,6 +10,7 @@ import {
   ArrayNotEmpty,
   ValidateNested,
   MaxLength,
+  ArrayMaxSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
@@ -36,6 +37,7 @@ export class FeePlanComponentDto {
 
   @IsNumber()
   @Min(0.01)
+  @Max(9_999_999_999.99)
   amount!: number;
 }
 
@@ -53,21 +55,25 @@ export class UpsertFeeStructureDto {
   @ArrayNotEmpty()
   @ValidateNested({ each: true })
   @Type(() => FeePlanComponentDto)
+  @ArrayMaxSize(100)
   components!: FeePlanComponentDto[];
 
   @IsOptional()
   @IsInt()
   @Min(0)
+  @Max(365)
   graceDays?: number;
 
   @IsOptional()
   @IsNumber()
   @Min(0)
+  @Max(9_999_999_999.99)
   dailyFineAmount?: number;
 
   @IsOptional()
   @IsNumber()
   @Min(0)
+  @Max(9_999_999_999.99)
   fineCap?: number;
 
   @IsOptional()

@@ -1,4 +1,11 @@
-import { IsOptional, IsNumber, IsString, Min, MaxLength } from 'class-validator';
+import {
+  IsOptional,
+  IsNumber,
+  IsString,
+  Min,
+  MaxLength,
+  Max,
+} from 'class-validator';
 
 /**
  * Apply a late fine to an (unpaid) challan. If `fineAmount` is omitted the fine
@@ -9,6 +16,7 @@ export class ApplyFineDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
+  @Max(9_999_999_999.99)
   fineAmount?: number;
 
   @IsOptional()

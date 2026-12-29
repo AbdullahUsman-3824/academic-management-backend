@@ -12,6 +12,7 @@ import type { Response } from 'express';
 import ms from 'ms';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AllowDuringPasswordChange } from '../../common/decorators/allow-during-password-change.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
@@ -54,6 +55,7 @@ export class AuthController {
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard)
+  @AllowDuringPasswordChange()
   @RequirePermissions(PERMISSIONS.AUTH_SELF_LOGOUT)
   logout(@Res({ passthrough: true }) res: Response) {
     res.clearCookie('access_token', {
@@ -68,6 +70,7 @@ export class AuthController {
   // Get Current User
   @Get('me')
   @UseGuards(JwtAuthGuard)
+  @AllowDuringPasswordChange()
   @RequirePermissions(PERMISSIONS.AUTH_SELF_READ)
   getMe(@CurrentUser() user: SafeUser) {
     return this.authService.getMe(user);
@@ -77,6 +80,7 @@ export class AuthController {
   @Post('update-password')
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard)
+  @AllowDuringPasswordChange()
   updatePassword(@CurrentUser() user: SafeUser, @Body() dto: UpdatePasswordDto) {
     return this.authService.updatePassword(user, dto);
   }

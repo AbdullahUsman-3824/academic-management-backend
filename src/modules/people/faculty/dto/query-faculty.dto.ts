@@ -1,4 +1,12 @@
-import { IsOptional, IsString, IsInt, Min, IsIn } from 'class-validator';
+import {
+  IsOptional,
+  IsString,
+  IsInt,
+  Min,
+  IsIn,
+  Max,
+  MaxLength,
+} from 'class-validator';
 import { Transform } from 'class-transformer';
 
 export class QueryFacultyDto {
@@ -10,6 +18,7 @@ export class QueryFacultyDto {
   )
   @IsInt()
   @Min(1)
+  @Max(100_000)
   page?: number = 1;
 
   @IsOptional()
@@ -20,10 +29,12 @@ export class QueryFacultyDto {
   )
   @IsInt()
   @Min(1)
+  @Max(1_000)
   limit?: number = 20;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   @IsOptional()
@@ -32,5 +43,6 @@ export class QueryFacultyDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   designation?: string;
 }

@@ -37,7 +37,8 @@ import {
   StudentAcademicRecordStatus,
 } from '../../../../generated/prisma/client';
 import type { CellValue } from 'exceljs';
-import ExcelJS from 'exceljs';
+import { loadWorkbook } from '../../../../common/spreadsheet/load-workbook';
+import { auditEntry } from '../../../finance/common/audit.util';
 import { SystemSettingsService } from '../../../system-settings/system-settings.service';
 import { SETTING_KEYS } from '../../../system-settings/settings.registry';
 import { buildStudentBulkTemplate } from './student-bulk-template.builder';
@@ -198,7 +199,7 @@ export class StudentsService {
         );
 
         // 5. Optional concession granted at registration. It is recurring, so
-        // every future fee assignment for this student picks it up.
+        // once approved every future fee assignment picks it up.
         if (
           dto.scholarshipType &&
           dto.scholarshipValue != null &&
@@ -217,7 +218,7 @@ export class StudentsService {
             (dto.scholarshipType === 'PERCENTAGE'
               ? `${dto.scholarshipValue}% concession`
               : `PKR ${dto.scholarshipValue.toLocaleString('en-PK')} concession`);
-          await tx.scholarship.create({
+          const scholarship = await tx.scholarship.create({
             data: {
               studentId: student.id,
               title,
@@ -225,10 +226,20 @@ export class StudentsService {
               value: dto.scholarshipValue,
               scope: ScholarshipScope.ALL_COMPONENTS,
               recurring: true,
-              status: ScholarshipStatus.ACTIVE,
+              // Needs a second person's approval, like any other grant.
+              status: ScholarshipStatus.PENDING,
               reason: dto.scholarshipReason?.trim() || null,
-              approvedById: actorId ?? null,
             },
+          });
+          // Approval reads this entry to refuse the person who granted it.
+          await tx.auditLog.create({
+            data: auditEntry({
+              entity: 'Scholarship',
+              entityId: scholarship.id,
+              action: 'grant',
+              actorId,
+              amount: dto.scholarshipValue,
+            }),
           });
         }
 
@@ -570,11 +581,7 @@ export class StudentsService {
       throw new BadRequestException('File size must be less than 5 MB');
     }
 
-    const workbook = new ExcelJS.Workbook();
-
-    // Force a plain Buffer and silence the type mismatch
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-    await workbook.xlsx.load(Buffer.from(file.buffer) as any);
+    const workbook = await loadWorkbook(file.buffer);
 
     const worksheet = workbook.worksheets[0];
     if (!worksheet) {

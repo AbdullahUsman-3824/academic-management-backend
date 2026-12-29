@@ -1,9 +1,14 @@
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { AppModule } from './app.module';
 import { createCorsOptionsDelegate } from './common/cors/cors-options';
+import {
+  parseTrustProxy,
+  securityHeaders,
+} from './common/security/http-security';
 import 'dotenv/config';
 
 const logger = new Logger('Bootstrap');
@@ -44,11 +49,15 @@ async function bootstrap() {
 
   const isProduction = process.env.NODE_ENV === 'production';
 
-  // Student profile images are posted as base64 JSON. A 2 MB image expands to
-  // roughly 2.7 MB, so allow a bounded 4 MB request body for these payloads.
-  const app = await NestFactory.create(AppModule, { bodyParser: false });
-  app.use(express.json({ limit: '4mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+  // Student profile images are posted as base64 JSON. The 500 KB image cap
+  // expands to roughly 670 KB, so a 1 MB request body is enough.
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bodyParser: false,
+  });
+  app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
+  app.use(securityHeaders());
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
   app.use(cookieParser());
 

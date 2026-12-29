@@ -53,6 +53,10 @@ const COPIES = [
   'COLLEGE COPY',
 ] as const;
 
+/** The page's only script. The API's CSP allows it by hash. */
+export const PRINT_SCRIPT =
+  'window.onload = function () { setTimeout(function () { window.print(); }, 250); };';
+
 const GREEN = '#006837';
 const PALE = '#eef7f1';
 const COPY_GREEN = '#3f8a68';
@@ -403,7 +407,7 @@ function documentBody(sheets: string, title: string, logo: string): string {
 </head>
 <body>
 ${sheets}
-  <script>window.onload = function () { setTimeout(function () { window.print(); }, 250); };</script>
+  <script>${PRINT_SCRIPT}</script>
 </body>
 </html>`;
 }

@@ -4,16 +4,18 @@ import {
   IsNumber,
   IsEnum,
   IsString,
+  IsUrl,
   IsDateString,
   Min,
   MaxLength,
+  Max,
 } from 'class-validator';
 import { PaymentMethod } from '../../../../generated/prisma/enums';
 
 /**
  * Record a payment against a fee record — optionally tied to a specific challan
- * (voucher) and/or installment. Cash payments are auto-verified (applied to the
- * balance); bank / wallet / online payments start PENDING until reconciled.
+ * (voucher) and/or installment. Every payment starts PENDING and reaches the
+ * balance only when someone other than the recorder verifies it.
  */
 export class RecordPaymentDto {
   @IsUUID()
@@ -29,16 +31,18 @@ export class RecordPaymentDto {
 
   @IsNumber()
   @Min(0.01)
+  @Max(9_999_999_999.99)
   amount!: number;
 
   /**
    * Optional late fine the finance desk adds while recording this payment.
-   * It is added to the fee record's fine (making it part of what is owed)
+   * It is added to the fine owed (up to the plan's cap)
    * before the over-payment guard runs, so the payment may cover it.
    */
   @IsOptional()
   @IsNumber()
   @Min(0)
+  @Max(9_999_999_999.99)
   fineAmount?: number;
 
   @IsEnum(PaymentMethod)
@@ -57,6 +61,7 @@ export class RecordPaymentDto {
   @IsOptional()
   @IsString()
   @MaxLength(1000)
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   attachmentUrl?: string;
 
   @IsDateString()
