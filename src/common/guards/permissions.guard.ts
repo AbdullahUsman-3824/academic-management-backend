@@ -7,6 +7,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { PrismaService } from '../../database/prisma.service';
+import { ALLOW_DURING_PASSWORD_CHANGE_KEY } from '../decorators/allow-during-password-change.decorator';
 import { PERMISSIONS_KEY } from '../decorators/require-permissions.decorator';
 import type { Permission } from '../constants/permissions';
 import { ROLES } from '../constants/roles';
@@ -52,11 +53,14 @@ export class PermissionsGuard implements CanActivate {
     }
 
     // Accounts flagged for an initial or reset password must rotate it before
-    // using any portal API. Keep only session recovery and rotation open.
-    const handlerName = context.getHandler().name;
+    // using any portal API. Only routes marked @AllowDuringPasswordChange()
+    // (session recovery and rotation) stay open.
     if (
       user.mustChangePassword &&
-      !['updatePassword', 'getMe', 'logout'].includes(handlerName)
+      !this.reflector.get<boolean>(
+        ALLOW_DURING_PASSWORD_CHANGE_KEY,
+        context.getHandler(),
+      )
     ) {
       throw new ForbiddenException({
         message: 'Change your password before continuing',

@@ -19,7 +19,7 @@ export class AcademicProgressionController {
 
   // Preview Academic Progression
   @Get('preview')
-  @RequirePermissions(PERMISSIONS.STUDENT_ACADEMIC_RECORD_READ)
+  @RequirePermissions(PERMISSIONS.STUDENT_ACADEMIC_RECORD_UPDATE)
   getPreview(
     @Query('academicSessionId', new ParseUUIDPipe({ optional: true }))
     academicSessionId?: string,

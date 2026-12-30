@@ -8,6 +8,7 @@ import {
   Min,
   Max,
   ArrayMinSize,
+  ArrayMaxSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -23,7 +24,11 @@ class ProgressionAdjustmentDto {
 
 class ExcludedGroupDto {
   @IsUUID() batchId!: string;
+  
+  @Max(20)
   @IsInt() fromSemester!: number;
+
+  @Max(20)
   @IsInt() toSemester!: number;
 }
 
@@ -44,17 +49,20 @@ export class ImplementProgressionDto {
   @ValidateNested({ each: true })
   @Type(() => ProgressionAdjustmentDto)
   @ArrayMinSize(0)
+  @ArrayMaxSize(1_000)
   adjustments?: ProgressionAdjustmentDto[];
 
   @IsOptional()
   @IsArray()
   @IsUUID('all', { each: true })
+  @ArrayMaxSize(1_000)
   excludedStudentIds?: string[];
 
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => ExcludedGroupDto)
+  @ArrayMaxSize(1_000)
   excludedGroups?: ExcludedGroupDto[];
 
   /**
@@ -65,5 +73,6 @@ export class ImplementProgressionDto {
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => SectionAssignmentDto)
+  @ArrayMaxSize(1_000)
   sectionAssignments?: SectionAssignmentDto[];
 }

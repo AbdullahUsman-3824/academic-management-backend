@@ -52,5 +52,7 @@ npm run start:prod
 - `npm run build` — regenerate Prisma client and compile to `dist/`.
 - `npm run admin:credentials` — set the admin login to `ADMIN_USERNAME` / `ADMIN_PASSWORD` from `.env`.
   This is the only way to change it; with several admins, add `-- <current username>`.
+- `npm run db:backup`, `db:restore`, `db:migrate` — see [docs/operations.md](docs/operations.md), which also
+  covers CI, Docker, monitoring and production migrations.
 - `npm test` — unit test suite.
 - `npm run lint` — ESLint.

@@ -5,20 +5,24 @@ import {
   IsEmail,
   IsDateString,
   IsEnum,
+  MaxLength,
 } from 'class-validator';
 import { Gender } from '../enums/faculty-status.enum';
 
 export class CreateFacultyDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(100)
   firstName!: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   middleName?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   lastName?: string;
 
   @IsOptional()
@@ -35,38 +39,41 @@ export class CreateFacultyDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(20)
   cnic?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(30)
   phone?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   address?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   city?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   designation?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(200)
   qualification?: string;
 
   @IsOptional()
   @IsDateString()
   joiningDate?: string;
 
-  // Optional: Custom username and password (will use defaults if not provided)
+  // Optional: made from the name when left out. The password is always generated.
   @IsOptional()
   @IsString()
+  @MaxLength(50)
   username?: string;
-
-  @IsOptional()
-  @IsString()
-  password?: string;
 }

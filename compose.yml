@@ -1,0 +1,50 @@
+# Local development only.
+#   docker compose up -d --wait db        just PostgreSQL, for pnpm start:dev
+#   docker compose --profile app up       PostgreSQL, migrations, seed and the API
+# DATABASE_URL is always the container below, never the one from .env.
+name: academics
+
+x-database-url: &database-url postgresql://academics:local_only@db:5432/academics
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: academics
+      POSTGRES_PASSWORD: local_only
+      POSTGRES_DB: academics
+    ports: ['127.0.0.1:5433:5432']
+    volumes: ['db-data:/var/lib/postgresql/data']
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U academics']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    profiles: [app]
+    build: { context: ., target: build }
+    command: sh -c "pnpm exec prisma migrate deploy && pnpm exec prisma db seed"
+    environment:
+      DATABASE_URL: *database-url
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    profiles: [app]
+    build: { context: ., target: api }
+    environment:
+      DATABASE_URL: *database-url
+      NODE_ENV: development
+      PORT: 3000
+      CORS_ORIGIN: http://localhost:5173
+      JWT_SECRET: ${JWT_SECRET:-}
+      CLOUDFLARE_TURNSTILE_SECRET_KEY: ${CLOUDFLARE_TURNSTILE_SECRET_KEY:-}
+    ports: ['127.0.0.1:3000:3000']
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+volumes:
+  db-data:

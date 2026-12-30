@@ -8,6 +8,7 @@ import {
   Min,
   IsEnum,
   IsOptional,
+  Max,
 } from 'class-validator';
 
 export class ManualEnrollmentDto {
@@ -42,6 +43,7 @@ export class SyncEnrollmentsDto {
   @IsInt()
   @Min(1)
   @Type(() => Number)
+  @Max(12)
   semesterNumber!: number;
 }
 

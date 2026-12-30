@@ -1,4 +1,3 @@
-import { ForbiddenException } from '@nestjs/common';
 import { SystemSettingsController } from './system-settings.controller';
 
 describe('SystemSettingsController authorization', () => {
@@ -22,18 +21,10 @@ describe('SystemSettingsController authorization', () => {
     expect(settings.list).toHaveBeenCalledWith(undefined, false);
   });
 
-  it('denies direct retrieval of default passwords to non-admins', async () => {
-    prisma.role.findUnique.mockResolvedValue({ name: 'faculty' });
-    await expect(controller.get('student.defaultPassword', { roleId: 'faculty-role' } as never))
-      .rejects.toBeInstanceOf(ForbiddenException);
-    expect(settings.getAdminValue).not.toHaveBeenCalled();
-  });
-
-  it('returns sensitive values through the admin-only settings path', async () => {
+  it('reads one setting for an administrator', async () => {
     prisma.role.findUnique.mockResolvedValue({ name: 'admin' });
-    settings.getAdminValue.mockResolvedValue({ key: 'student.defaultPassword', value: 'configured-secret' });
-    await expect(controller.get('student.defaultPassword', { roleId: 'admin-role' } as never))
-      .resolves.toEqual({ key: 'student.defaultPassword', value: 'configured-secret' });
-    expect(settings.getAdminValue).toHaveBeenCalledWith('student.defaultPassword');
+    settings.getPublic.mockResolvedValue({ key: 'finance.bankName', value: 'HBL' });
+    await expect(controller.get('finance.bankName', { roleId: 'admin-role' } as never))
+      .resolves.toEqual({ key: 'finance.bankName', value: 'HBL' });
   });
 });

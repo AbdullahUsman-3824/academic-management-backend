@@ -3,7 +3,11 @@ import { PrismaService } from '../../../database/prisma.service';
 import { ReportsService } from './reports.service';
 
 const DAY = 86_400_000;
-const now = Date.now();
+// Due dates are calendar days, stored as midnight UTC. "Today" is the college's
+// day, which starts five hours before the UTC one.
+const now = Date.parse(
+  new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }),
+);
 
 function row(over: Record<string, unknown> = {}) {
   return {
@@ -151,7 +155,7 @@ describe('ReportsService.defaulters', () => {
     expect(res[0].daysExpired).toBe(0);
   });
 
-  it('clears default once a newer valid challan is issued, even with an older expired one', async () => {
+  it('clears default once the expired challan is replaced by a valid one', async () => {
     const svc = new ReportsService(
       prismaWithRecords(
         [
@@ -163,15 +167,12 @@ describe('ReportsService.defaulters', () => {
           voucher({
             id: 'v-a-new',
             studentFeeRecordId: 'a',
-            voucherNo: 'LAW-A2',
-            status: 'ISSUED',
             dueDate: new Date(now + 10 * DAY),
           }),
           voucher({
             id: 'v-a-old',
             studentFeeRecordId: 'a',
-            voucherNo: 'LAW-A1',
-            status: 'EXPIRED',
+            status: 'REISSUED',
             dueDate: new Date(now - 20 * DAY),
           }),
           voucher({
@@ -185,6 +186,30 @@ describe('ReportsService.defaulters', () => {
     );
     const res = await svc.defaulters();
     expect(res.map((r) => r.recordId)).toEqual(['c']);
+  });
+});
+
+describe('ReportsService.defaulters hidden by other challans (M-07)', () => {
+  const defaults = async (...vouchers: Record<string, unknown>[]) => {
+    const svc = new ReportsService(
+      prismaWithRecords([row({ netAmount: '10000.00' })], vouchers),
+    );
+    return (await svc.defaulters()).length === 1;
+  };
+  const overdue = { dueDate: new Date(now - 5 * DAY) };
+  const valid = { dueDate: new Date(now + 5 * DAY) };
+
+  it('still lists a student whose overdue challan was cancelled', async () => {
+    expect(await defaults(voucher({ ...overdue, status: 'CANCELLED' }))).toBe(true);
+  });
+
+  it('still lists one with a newer challan for another installment', async () => {
+    expect(await defaults(voucher(valid), voucher(overdue))).toBe(true);
+  });
+
+  it('does not list one whose challans are valid or paid', async () => {
+    expect(await defaults(voucher(valid))).toBe(false);
+    expect(await defaults(voucher({ ...overdue, status: 'PAID' }))).toBe(false);
   });
 });
 
@@ -264,8 +289,8 @@ describe('ReportsService.collections', () => {
   });
 
   it('keeps payments whose institution calendar day is inside the range', async () => {
-    const findMany = jest.fn((args: { where: { status: string } }) => [
-      payment(`${args.where.status}-before`, '2027-01-04T18:59:00Z'), // 23:59 on the 4th in Karachi
+    const findMany = jest.fn(() => [
+      payment('before', '2027-01-04T18:59:00Z'), // 23:59 on the 4th in Karachi
       payment('first', '2027-01-04T19:00:00Z'), // 00:00 on the 5th
       payment('last', '2027-01-06T18:59:00Z'), // 23:59 on the 6th
       payment('after', '2027-01-06T19:00:00Z'), // 00:00 on the 7th
@@ -280,7 +305,26 @@ describe('ReportsService.collections', () => {
       ['last', '2027-01-06'],
     ]);
     expect(rows[0]).toMatchObject({ name: 'Ali', amount: '1000.00' });
-    expect(findMany.mock.calls[0][0].where.status).toBe('VERIFIED');
+  });
+
+  it('keeps a reversed payment and books the reversal on its own day (H-08)', async () => {
+    const reversed = {
+      ...payment('p', '2027-01-05T09:00:00Z'),
+      status: 'REVERSED',
+      reversedAt: new Date('2027-01-20T09:00:00Z'),
+    };
+    const svc = new ReportsService({
+      paymentRecord: { findMany: jest.fn(() => [reversed]) },
+    } as unknown as PrismaService);
+    const lines = async (from: string, to: string) =>
+      (await svc.collections(from, to)).map((l) => [l.type, l.date, l.amount]);
+
+    const received = ['RECEIVED', '2027-01-05', '1000.00'];
+    const takenBack = ['REVERSED', '2027-01-20', '-1000.00'];
+    expect(await lines('2027-01-01', '2027-01-10')).toEqual([received]);
+    expect(await lines('2027-01-01', '2027-01-31')).toEqual([received, takenBack]);
+    const month = await svc.collectionSummary('2027-01-01', '2027-01-31');
+    expect(month.total).toBe('0.00');
   });
 
   it('rejects a range that ends before it starts', async () => {

@@ -23,6 +23,20 @@ describe('AppController (e2e)', () => {
       .expect('Hello World!');
   });
 
+  it('/health (GET)', () => {
+    return request(app.getHttpServer())
+      .get('/health')
+      .expect(200)
+      .expect({ status: 'ok', database: 'up' });
+  });
+
+  it('/auth/login (POST) refuses a login without a Turnstile token', () => {
+    return request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ username: 'nobody', password: 'synthetic-pass' })
+      .expect(403);
+  });
+
   afterEach(async () => {
     await app.close();
   });

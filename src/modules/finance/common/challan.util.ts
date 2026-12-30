@@ -1,5 +1,28 @@
+import type { Prisma } from '../../../generated/prisma/client';
 import { amountToPaisa, paisaToAmount } from './money.util';
 import type { ChallanSnapshot } from '../vouchers/challan.html';
+
+/** Everything about a fee record a challan prints or is checked against. */
+export const CHALLAN_RECORD_INCLUDE = {
+  student: {
+    include: {
+      batch: { select: { name: true, programDuration: true } },
+    },
+  },
+  batchFeePlan: {
+    select: { id: true, name: true },
+  },
+  // The semester + session of a fee record live on its academic record now
+  // that the fee structure itself is degree-wide.
+  studentAcademicRecord: {
+    select: {
+      semester: { select: { number: true } },
+      academicSession: { select: { name: true } },
+      section: { select: { name: true } },
+    },
+  },
+  installments: { orderBy: { sequence: 'asc' as const } },
+} satisfies Prisma.StudentFeeRecordInclude;
 
 /**
  * The structural slice of a fee record a challan snapshot is built from.

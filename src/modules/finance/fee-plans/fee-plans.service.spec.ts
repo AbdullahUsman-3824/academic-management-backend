@@ -1,11 +1,17 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { fakeUsers } from '../../../../test/support/fake-users';
 import { PrismaService } from '../../../database/prisma.service';
 import { FeePlansService } from './fee-plans.service';
 import { UpsertFeeStructureDto } from './dto/create-fee-plan.dto';
 import { FeeComponentType } from '../../../generated/prisma/enums';
 
 function buildPrisma(
-  opts: { batch?: unknown; latest?: unknown; withRecords?: boolean } = {},
+  opts: { batch?: unknown; latest?: Record<string, unknown>; withRecords?: boolean } = {},
 ) {
   const created: Record<string, unknown>[] = [];
 
@@ -35,9 +41,17 @@ function buildPrisma(
     };
   };
 
+  const latest = opts.latest
+    ? row('plan-1', { components: { create: [] }, ...opts.latest })
+    : null;
   const tx = {
+    user: fakeUsers(),
+    $executeRaw: jest.fn(() => 1),
     batchFeePlan: {
-      findFirst: jest.fn(() => opts.latest ?? null),
+      findFirst: jest.fn(() => latest),
+      findUnique: jest.fn(() => latest),
+      findUniqueOrThrow: jest.fn(() => latest),
+      updateMany: jest.fn(),
       create: jest.fn(({ data }: { data: Record<string, unknown> }) => {
         created.push(data);
         return row(`plan-${created.length}`, data);
@@ -105,9 +119,9 @@ describe('FeePlansService (degree-wide structure)', () => {
     expect(tx.auditLog.create).toHaveBeenCalled();
   });
 
-  it('edits the current plan in place while no fee records reference it', async () => {
+  it('edits a draft in place', async () => {
     const { prisma, tx } = buildPrisma({
-      latest: { id: 'plan-1', version: 2, _count: { feeRecords: 0 } },
+      latest: { version: 2, status: 'DRAFT' },
     });
     const service = new FeePlansService(prisma);
 
@@ -124,22 +138,82 @@ describe('FeePlansService (degree-wide structure)', () => {
     expect(tx.batchFeePlan.create).not.toHaveBeenCalled();
   });
 
-  it('archives the used plan and publishes a new version', async () => {
+  it('saves a change to the plan in force as a new draft (H-04)', async () => {
     const { prisma, tx, created } = buildPrisma({
-      latest: { id: 'plan-1', version: 2, _count: { feeRecords: 5 } },
-      withRecords: true,
+      latest: { version: 2, status: 'ACTIVE' },
     });
-    const service = new FeePlansService(prisma);
+    await new FeePlansService(prisma).upsert('b1', base, 'finance-1');
 
-    await service.upsert('b1', base);
+    expect(created[0]).toMatchObject({
+      version: 3,
+      status: 'DRAFT',
+      proposedById: 'finance-1',
+    });
+    expect(tx.batchFeePlan.update).not.toHaveBeenCalled();
+    expect(tx.batchFeePlan.updateMany).not.toHaveBeenCalled();
+  });
 
-    expect(tx.batchFeePlan.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'plan-1' },
+  describe('activate (H-04)', () => {
+    const seen = new Date('2027-01-05T10:00:00.000Z');
+    const activate = (who: string, version = seen, status = 'DRAFT') => {
+      const { prisma, tx } = buildPrisma({
+        latest: { status, proposedById: 'finance-1', updatedAt: seen },
+      });
+      const result = new FeePlansService(prisma).activate(
+        'plan-1',
+        version.toISOString(),
+        who,
+      );
+      return { result, tx };
+    };
+
+    it('refuses the person who saved the draft', async () => {
+      const { result, tx } = activate('finance-1');
+      await expect(result).rejects.toBeInstanceOf(ForbiddenException);
+      expect(tx.batchFeePlan.update).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin put their own draft into force', async () => {
+      const { prisma, tx } = buildPrisma({
+        latest: { status: 'DRAFT', proposedById: 'boss-1', updatedAt: seen },
+      });
+      await new FeePlansService(prisma).activate(
+        'plan-1',
+        seen.toISOString(),
+        'boss-1',
+      );
+      expect(tx.batchFeePlan.update).toHaveBeenCalled();
+    });
+
+    it('puts what an admin saves into force at once', async () => {
+      const { prisma, tx } = buildPrisma({ latest: { status: 'ACTIVE' } });
+      const saved = await new FeePlansService(prisma).upsert('b1', base, 'boss-1');
+      expect(saved).toMatchObject({ status: 'ACTIVE' });
+      expect(tx.batchFeePlan.updateMany).toHaveBeenCalledWith({
+        where: { batchId: 'b1', status: 'ACTIVE' },
         data: { status: 'ARCHIVED' },
-      }),
-    );
-    expect(created[0].version).toBe(3);
+      });
+      expect(tx.auditLog.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses a draft changed after it was opened', async () => {
+      const { result } = activate('finance-2', new Date(seen.getTime() - 1));
+      await expect(result).rejects.toThrow('changed after you opened it');
+    });
+
+    it('refuses a structure that is not a draft', async () => {
+      const { result } = activate('finance-2', seen, 'ARCHIVED');
+      await expect(result).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('archives the old structure and puts the draft into force', async () => {
+      const { result, tx } = activate('finance-2');
+      await expect(result).resolves.toMatchObject({ status: 'ACTIVE' });
+      expect(tx.batchFeePlan.updateMany).toHaveBeenCalledWith({
+        where: { batchId: 'b1', status: 'ACTIVE' },
+        data: { status: 'ARCHIVED' },
+      });
+    });
   });
 
   it('rejects a batch that does not exist', async () => {

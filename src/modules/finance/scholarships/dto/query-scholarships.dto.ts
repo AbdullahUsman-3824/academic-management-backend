@@ -3,10 +3,11 @@ import {
   IsInt,
   IsEnum,
   IsUUID,
-  IsBooleanString,
+  IsBoolean,
   Min,
+  Max,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ScholarshipStatus } from '../../../../generated/prisma/enums';
 
 export class QueryScholarshipsDto {
@@ -14,12 +15,14 @@ export class QueryScholarshipsDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(100_000)
   page?: number = 1;
 
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(1_000)
   limit?: number = 20;
 
   @IsOptional()
@@ -31,7 +34,10 @@ export class QueryScholarshipsDto {
   status?: ScholarshipStatus;
 
   @IsOptional()
-  @IsBooleanString()
-  @Type(() => Boolean)
+  // Converting with Boolean() would read "false" as true.
+  @Transform(({ value }: { value: unknown }) =>
+    value === 'true' ? true : value === 'false' ? false : value,
+  )
+  @IsBoolean()
   recurring?: boolean;
 }

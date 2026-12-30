@@ -7,16 +7,16 @@ import {
   IsBoolean,
   Min,
   MaxLength,
+  Max,
 } from 'class-validator';
 import {
   ScholarshipType,
   ScholarshipScope,
-  ScholarshipStatus,
 } from '../../../../generated/prisma/enums';
 
 /**
  * Grant a scholarship / discount to a student. When `recurring` (the default)
- * it is auto-applied to every new fee assignment while active — matching the
+ * it waits for a second person's approval, then is auto-applied to every new fee assignment while active — matching the
  * rule that a scholarship applies every semester.
  */
 export class GrantScholarshipDto {
@@ -31,8 +31,9 @@ export class GrantScholarshipDto {
   @IsEnum(ScholarshipType)
   type!: ScholarshipType;
 
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
+  @Max(9_999_999_999.99)
   value!: number;
 
   @IsOptional()
@@ -55,10 +56,6 @@ export class GrantScholarshipDto {
   @IsOptional()
   @IsUUID()
   effectiveUntilSemesterId?: string;
-
-  @IsOptional()
-  @IsEnum(ScholarshipStatus)
-  status?: ScholarshipStatus;
 
   @IsOptional()
   @IsString()

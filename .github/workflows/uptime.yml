@@ -1,0 +1,25 @@
+# GitHub emails you when this fails. Scheduled runs can start late and stop after
+# 60 days without a commit, so treat it as a second opinion to a real monitor.
+name: Uptime
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    if: vars.API_URL != '' && vars.WEB_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      API_URL: ${{ vars.API_URL }}
+      WEB_URL: ${{ vars.WEB_URL }}
+    steps:
+      - name: API and database
+        run: curl --fail --silent --show-error --max-time 20 --retry 3 --retry-delay 10 --retry-all-errors "$API_URL/health"
+      - name: Web app
+        if: always()
+        run: curl --fail --silent --show-error --max-time 20 --retry 3 --retry-delay 10 --retry-all-errors --output /dev/null "$WEB_URL/login"

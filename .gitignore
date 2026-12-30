@@ -51,7 +51,8 @@ lerna-debug.log*
 .agents/
 .claude/
 .windsurf/
-.github/
+.github/*
+!.github/workflows/
 graphify-out/
 
 # Visual Studio Code
@@ -78,4 +79,9 @@ Thumbs.db
 #.data/
 
 /src/generated/prisma
+
+# Database dumps hold student data. This repository is public.
+/backups
+*.dump
+*.dump.gpg
 manual-semester-migration.sql

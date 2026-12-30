@@ -11,8 +11,8 @@ function serviceWith(updateMany: jest.Mock) {
 describe('VoucherExpiryService', () => {
   beforeEach(() => {
     jest.useFakeTimers();
-    // Late afternoon on Dec 9, 2026 in the process timezone.
-    jest.setSystemTime(new Date(2026, 11, 9, 15, 30));
+    // Late afternoon on Dec 9, 2026 in Karachi, the default institution timezone.
+    jest.setSystemTime(new Date('2026-12-09T15:30:00+05:00'));
   });
 
   afterEach(() => {
@@ -85,7 +85,7 @@ describe('VoucherExpiryService', () => {
     const service = serviceWith(jest.fn());
     const dueToday = await service.startOfToday();
 
-    jest.setSystemTime(new Date(2026, 11, 9, 23, 59, 59));
+    jest.setSystemTime(new Date('2026-12-09T23:59:59+05:00'));
     expect((await service.startOfToday()).toISOString()).toBe(
       '2026-12-09T00:00:00.000Z',
     );
@@ -96,7 +96,7 @@ describe('VoucherExpiryService', () => {
       }, await service.startOfToday()),
     ).toBe(VoucherStatus.ISSUED);
 
-    jest.setSystemTime(new Date(2026, 11, 10, 0, 0, 1));
+    jest.setSystemTime(new Date('2026-12-10T00:00:01+05:00'));
     const tomorrow = await service.startOfToday();
     expect(tomorrow.toISOString()).toBe(
       '2026-12-10T00:00:00.000Z',

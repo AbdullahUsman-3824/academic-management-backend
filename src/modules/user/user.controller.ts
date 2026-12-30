@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { FindByEmailDto } from './dto/find-by-email.dto';
 import { UserService } from './user.service';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -29,8 +30,8 @@ export class UserController {
   // Create User
   @Post()
   @RequirePermissions(PERMISSIONS.USER_CREATE)
-  create(@Body() dto: CreateUserDto) {
-    return this.userService.create(dto);
+  create(@Body() dto: CreateUserDto, @CurrentUser() actor: SafeUser) {
+    return this.userService.create(dto, actor.id);
   }
 
   // Get All Users
@@ -43,8 +44,8 @@ export class UserController {
   // Get User By Email
   @Get('by-email')
   @RequirePermissions(PERMISSIONS.USER_READ)
-  findByEmail(@Query('email') email: string) {
-    return this.userService.findByEmail(email);
+  findByEmail(@Query() query: FindByEmailDto) {
+    return this.userService.findByEmail(query.email);
   }
 
   // Get User By ID
@@ -57,8 +58,12 @@ export class UserController {
   // Update User
   @Patch(':id')
   @RequirePermissions(PERMISSIONS.USER_UPDATE)
-  update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateUserDto) {
-    return this.userService.update(id, dto);
+  update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateUserDto,
+    @CurrentUser() actor: SafeUser,
+  ) {
+    return this.userService.update(id, dto, actor.id);
   }
 
   // Delete User
@@ -66,7 +71,7 @@ export class UserController {
   @Delete(':id')
   @HttpCode(HttpStatus.OK)
   async remove(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() actor: SafeUser,
   ): Promise<{ success: true; message: string; data: SafeUser }> {
     const data = await this.userService.remove(id, actor.id);
@@ -80,14 +85,20 @@ export class UserController {
   // Deactivate User
   @Patch(':id/deactivate')
   @RequirePermissions(PERMISSIONS.USER_UPDATE)
-  deactivate(@Param('id', ParseUUIDPipe) id: string) {
-    return this.userService.deactivate(id);
+  deactivate(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: SafeUser,
+  ) {
+    return this.userService.deactivate(id, actor.id);
   }
 
   // Activate User
   @Patch(':id/activate')
   @RequirePermissions(PERMISSIONS.USER_UPDATE)
-  activate(@Param('id', ParseUUIDPipe) id: string) {
-    return this.userService.activate(id);
+  activate(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: SafeUser,
+  ) {
+    return this.userService.activate(id, actor.id);
   }
 }

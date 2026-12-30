@@ -1,0 +1,53 @@
+# Run by hand from the Actions tab. Without "apply" it only lists what is
+# pending. With it, a fresh backup must succeed first.
+name: Migrate production
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply the pending migrations
+        type: boolean
+        default: false
+      allow_destructive:
+        description: Allow migrations that can lose data (listed with ! in the plan)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: migrate
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: inputs.apply
+    uses: ./.github/workflows/backup.yml
+    secrets: inherit
+
+  migrate:
+    needs: backup
+    if: ${{ !cancelled() && (!inputs.apply || needs.backup.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - name: Require backups before applying
+        if: inputs.apply && vars.BACKUPS_ENABLED != 'true'
+        run: |
+          echo "::error::Set up backups first (docs/operations.md)"
+          exit 1
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Migrate
+        env:
+          DIRECT_DATABASE_URL: ${{ secrets.DIRECT_DATABASE_URL }}
+          FLAGS: ${{ inputs.apply && '--yes --no-backup' || '' }} ${{ inputs.allow_destructive && '--allow-destructive' || '' }}
+        run: node scripts/db-migrate.mjs $FLAGS

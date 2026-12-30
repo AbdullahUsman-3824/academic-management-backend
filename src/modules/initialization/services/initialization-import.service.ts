@@ -1,5 +1,4 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import * as argon2 from 'argon2';
 import { PrismaService } from '../../../database/prisma.service';
 import {
   AcademicSessionStatus,
@@ -10,6 +9,10 @@ import {
 } from '../../../generated/prisma/client';
 import { StudentStatus } from '../../people/students/enums/student-status.enum';
 import { ROLES } from '../../../common/constants/roles';
+import {
+  generateTemporaryPassword,
+  hashTemporaryPassword,
+} from '../../../common/security/passwords';
 import { SETTING_KEYS } from '../../system-settings/settings.registry';
 import { SystemSettingsService } from '../../system-settings/system-settings.service';
 import {
@@ -35,7 +38,19 @@ type Values = Record<string, CellValue>;
 type PreparedRow = { values: Values; label: string };
 type PreparedMap = Record<EntityKey, PreparedRow[]>;
 type Tx = Prisma.TransactionClient;
-type InsertOutcome = { status: 'created' | 'skipped'; keys?: string[] };
+type InsertOutcome = {
+  status: 'created' | 'skipped';
+  keys?: string[];
+  credential?: ImportedCredential;
+};
+export interface ImportedCredential {
+  name: string;
+  username: string;
+  temporaryPassword: string;
+}
+
+/** How long the faculty passwords of an import can still be downloaded. */
+const CREDENTIALS_TTL_MS = 24 * 60 * 60_000;
 
 const CHUNK_SIZE = 20;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 120_000 };
@@ -44,10 +59,8 @@ const regKey = (value: string) => value.trim().toUpperCase();
 
 interface AccountSettings {
   studentRoleId: string;
-  facultyRoleId: string;
   studentPasswordHash: string;
-  facultyPasswordHash: string;
-  mustChangePassword: boolean;
+  facultyRoleId: string;
   programDuration: number;
   sectionCapacity: number;
 }
@@ -55,6 +68,9 @@ interface AccountSettings {
 @Injectable()
 export class InitializationImportService {
   private readonly logger = new Logger(InitializationImportService.name);
+  // Only in memory: the database never holds a readable password.
+  private credentials: ImportedCredential[] = [];
+  private credentialsExpireAt = 0;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -64,6 +80,12 @@ export class InitializationImportService {
   // ==========================================
   // CROSS-MODULE METHODS
   // ==========================================
+
+  /** Faculty passwords of the last import, until they expire or the app restarts. */
+  importedCredentials(): ImportedCredential[] {
+    if (Date.now() > this.credentialsExpireAt) this.credentials = [];
+    return this.credentials;
+  }
 
   async run(
     runId: string,
@@ -213,9 +235,6 @@ export class InitializationImportService {
     const [
       studentRole,
       facultyRole,
-      studentPassword,
-      facultyPassword,
-      mustChangePassword,
       programDuration,
       sectionCapacity,
     ] = await Promise.all([
@@ -225,9 +244,6 @@ export class InitializationImportService {
       needsFaculty
         ? this.prisma.role.findUnique({ where: { name: ROLES.FACULTY } })
         : Promise.resolve(null),
-      this.settings.getValue<string>(SETTING_KEYS.studentPassword),
-      this.settings.getValue<string>(SETTING_KEYS.facultyPassword),
-      this.settings.getValue<boolean>(SETTING_KEYS.firstPasswordChange),
       this.settings.getValue<number>(SETTING_KEYS.programDuration),
       this.settings.getValue<number>(SETTING_KEYS.sectionCapacity),
     ]);
@@ -242,27 +258,13 @@ export class InitializationImportService {
         'The faculty role is missing; run the database seed first.',
       );
     }
-    if (needsStudent && !studentPassword) {
-      throw new BadRequestException(
-        'Configure the default student password in System Settings first.',
-      );
-    }
-    if (needsFaculty && !facultyPassword) {
-      throw new BadRequestException(
-        'Configure the default faculty password in System Settings first.',
-      );
-    }
 
     return {
       studentRoleId: studentRole?.id ?? '',
-      facultyRoleId: facultyRole?.id ?? '',
       studentPasswordHash: needsStudent
-        ? await argon2.hash(studentPassword)
+        ? await this.settings.studentPasswordHash()
         : '',
-      facultyPasswordHash: needsFaculty
-        ? await argon2.hash(facultyPassword)
-        : '',
-      mustChangePassword,
+      facultyRoleId: facultyRole?.id ?? '',
       programDuration,
       sectionCapacity,
     };
@@ -469,14 +471,12 @@ export class InitializationImportService {
         let suffix = 2;
         while (seen.has(`user|${username}`)) username = `${base}.${suffix++}`;
         const usernameKey = `user|${username}`;
-        const user = await tx.user.create({
-          data: {
-            username,
-            passwordHash: accounts.facultyPasswordHash,
-            roleId: accounts.facultyRoleId,
-            mustChangePassword: accounts.mustChangePassword,
-          },
-        });
+        const { user, credential } = await this.createFacultyLogin(
+          tx,
+          row,
+          username,
+          accounts.facultyRoleId,
+        );
         await tx.faculty.create({
           data: {
             userId: user.id,
@@ -503,6 +503,7 @@ export class InitializationImportService {
         return {
           status: 'created',
           keys: [...(seenKey ? [seenKey] : []), usernameKey],
+          credential,
         };
       },
       seen,
@@ -611,10 +612,11 @@ export class InitializationImportService {
         const user = await tx.user.create({
           data: {
             username,
-            passwordHash: accounts.studentPasswordHash,
             roleId: accounts.studentRoleId,
-            mustChangePassword: accounts.mustChangePassword,
+            passwordHash: accounts.studentPasswordHash,
+            mustChangePassword: true,
           },
+          select: { id: true },
         });
         const student = await tx.student.create({
           data: {
@@ -742,6 +744,7 @@ export class InitializationImportService {
         for (const outcome of outcomes) {
           if (outcome.status === 'created') {
             created += 1;
+            this.remember(outcome);
             outcome.keys?.forEach((seenKey) => seen.add(seenKey));
           } else {
             skipped += 1;
@@ -756,6 +759,7 @@ export class InitializationImportService {
             );
             if (outcome.status === 'created') {
               created += 1;
+              this.remember(outcome);
               outcome.keys?.forEach((seenKey) => seen.add(seenKey));
             } else {
               skipped += 1;
@@ -771,6 +775,37 @@ export class InitializationImportService {
     }
 
     return { created, skipped, errors };
+  }
+
+  /** A login with its own random password that must be changed at first use. */
+  private async createFacultyLogin(
+    tx: Tx,
+    row: PreparedRow,
+    username: string,
+    roleId: string,
+  ) {
+    const temporaryPassword = generateTemporaryPassword();
+    const user = await tx.user.create({
+      data: {
+        username,
+        passwordHash: await hashTemporaryPassword(temporaryPassword),
+        roleId,
+        mustChangePassword: true,
+      },
+    });
+    const name = [row.values.firstName, row.values.lastName]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join(' ');
+    const credential = { name, username, temporaryPassword };
+    return { user, credential };
+  }
+
+  /** Keep a first password for download once its account is committed. */
+  private remember(outcome: InsertOutcome) {
+    if (!outcome.credential) return;
+    this.credentials.push(outcome.credential);
+    this.credentialsExpireAt = Date.now() + CREDENTIALS_TTL_MS;
   }
 
   private describeError(error: unknown): string {

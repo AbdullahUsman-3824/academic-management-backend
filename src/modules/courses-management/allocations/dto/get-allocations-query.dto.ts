@@ -34,6 +34,7 @@ export class GetAllocationsQueryDto {
   @Min(1)
   @IsOptional()
   @Type(() => Number)
+  @Max(100_000)
   page?: number;
 
   @IsInt()

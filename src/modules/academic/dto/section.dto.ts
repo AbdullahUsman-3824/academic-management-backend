@@ -6,6 +6,7 @@ import {
   ArrayNotEmpty,
   ArrayUnique,
   MaxLength,
+  ArrayMaxSize,
 } from 'class-validator';
 
 export class CreateSectionDto {
@@ -38,6 +39,7 @@ export class MoveStudentsSectionDto {
   @ArrayNotEmpty()
   @ArrayUnique()
   @IsUUID('4', { each: true })
+  @ArrayMaxSize(1_000)
   studentIds!: string[];
 
   @IsUUID()

@@ -1,7 +1,11 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { VouchersService } from '../vouchers/vouchers.service';
+import { fakeFee, installment } from '../../../../test/support/fake-fee';
 import { FeeRecordsService } from './fee-records.service';
+
+// How challans follow the balance has its own tests in challan-sync.util.spec.ts.
+jest.mock('../common/challan-sync.util', () => ({ syncChallans: jest.fn() }));
 
 interface AcademicRecord {
   id: string;
@@ -291,7 +295,7 @@ describe('FeeRecordsService.assignSession', () => {
       records: [makeRecord()],
       structures: [makeStructure()],
       scholarships: [
-        {
+        { recurring: true,
           id: 'sch-1',
           studentId: 'stu-1',
           title: 'Sibling',
@@ -376,6 +380,10 @@ describe('FeeRecordsService.assignSession', () => {
   });
 
   it('issues challans for the new records when asked', async () => {
+    // A deadline must lie ahead, so it is counted from today.
+    const dueDate = new Date(Date.now() + 30 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
     const { prisma, vouchers } = buildPrisma({
       records: [makeRecord()],
       structures: [makeStructure()],
@@ -386,17 +394,83 @@ describe('FeeRecordsService.assignSession', () => {
     const res = await service.assignSession({
       academicSessionId: 'session-1',
       generateVouchers: true,
-      voucherDueDate: '2027-03-31',
+      voucherDueDate: dueDate,
     });
 
     expect(
       (vouchers as unknown as { issueForRecords: jest.Mock }).issueForRecords,
     ).toHaveBeenCalledWith(
       expect.any(Array),
-      new Date('2027-03-31'),
+      new Date(dueDate),
       undefined,
     );
     expect(res.vouchersIssued).toBe(1);
     expect(res.voucherError).toBeNull();
+  });
+});
+
+describe('FeeRecordsService.split', () => {
+  const build = (fee: ReturnType<typeof fakeFee>) =>
+    new FeeRecordsService(
+      {
+        $transaction: (fn: (t: typeof fee.tx) => unknown) => fn(fee.tx),
+      } as unknown as PrismaService,
+      {} as VouchersService,
+    );
+  const total = (
+    fee: ReturnType<typeof fakeFee>,
+    key: 'amount' | 'fineAmount' | 'paidAmount',
+  ) => fee.installments.reduce((sum, i) => sum + Number(i[key]), 0);
+  const paid = { paidAmount: '400.00', status: 'PAID' };
+
+  it('locks the record before reading the balance it splits', async () => {
+    const fee = fakeFee({ installments: [installment(1, '1000.00')] });
+    await build(fee).split('rec-1', { count: 2 });
+    expect(fee.tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      fee.tx.studentFeeRecord.findUnique.mock.invocationCallOrder[0],
+    );
+    expect(fee.installments.map((i) => i.amount)).toEqual(['500.00', '500.00']);
+  });
+
+  it('refuses while a payment waits for approval', async () => {
+    const fee = fakeFee({ installments: [installment(1, '1000.00')] });
+    fee.tx.paymentRecord.findFirst.mockReturnValue({ id: 'pay-1' });
+    await expect(build(fee).split('rec-1', { count: 2 })).rejects.toThrow(
+      'waiting for approval',
+    );
+    expect(fee.installments).toHaveLength(1);
+  });
+
+  it('keeps an installment that was paid out of order (H-05, SEC-AUD-02)', async () => {
+    const fee = fakeFee({
+      installments: [
+        installment(1, '400.00'),
+        installment(2, '400.00'),
+        installment(3, '400.00', paid),
+      ],
+    });
+    await build(fee).split('rec-1', { count: 2 });
+    expect(fee.installments.map((i) => [i.id, i.sequence, i.amount])).toEqual([
+      ['inst-1', 1, '800.00'],
+      ['inst-3', 2, '400.00'],
+    ]);
+    expect(total(fee, 'amount')).toBe(1200);
+  });
+
+  it('never plans fewer parts than already hold money', async () => {
+    const fee = fakeFee({
+      installments: [installment(1, '400.00', paid), installment(2, '400.00', { paidAmount: '1.00' }), installment(3, '400.00')],
+    });
+    await expect(build(fee).split('rec-1', { count: 2 })).rejects.toThrow(
+      'already have payments',
+    );
+  });
+
+  it('splits an owed fine without losing or doubling it', async () => {
+    const fee = fakeFee({
+      installments: [installment(1, '1000.00', { fineAmount: '300.00' })],
+    });
+    await build(fee).split('rec-1', { count: 3 });
+    expect([total(fee, 'amount'), total(fee, 'fineAmount')]).toEqual([1000, 300]);
   });
 });

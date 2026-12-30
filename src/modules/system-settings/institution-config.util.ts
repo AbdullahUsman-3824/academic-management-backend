@@ -1,5 +1,5 @@
 import type { PrismaService } from '../../database/prisma.service';
-import { SETTINGS } from './settings.registry';
+import { SETTINGS, SETTING_KEYS } from './settings.registry';
 
 /** Read the public institution configuration once for a rendered document. */
 export async function loadInstitutionConfig(
@@ -44,4 +44,44 @@ export async function startOfInstitutionDay(
 ): Promise<Date> {
   const dayOf = await institutionDayFormatter(prisma);
   return new Date(`${dayOf(at)}T00:00:00.000Z`);
+}
+
+/** One setting read directly, for code that already runs in a transaction. */
+async function textSettings(
+  prisma: Pick<PrismaService, 'systemSetting'>,
+  keys: string[],
+): Promise<Map<string, string>> {
+  const rows = await prisma.systemSetting.findMany({ where: { key: { in: keys } } });
+  return new Map(
+    rows.map((row) => [row.key, typeof row.value === 'string' ? row.value.trim() : '']),
+  );
+}
+
+/**
+ * The college account printed on challans. It comes only from the admin-only
+ * System Settings: nobody issuing a challan can redirect the student's money.
+ */
+export async function loadPaymentAccount(
+  prisma: Pick<PrismaService, 'systemSetting'>,
+) {
+  const values = await textSettings(prisma, [
+    SETTING_KEYS.bankName,
+    SETTING_KEYS.bankBranch,
+    SETTING_KEYS.bankAccount,
+    SETTING_KEYS.paymentChannel,
+  ]);
+  return {
+    name: values.get(SETTING_KEYS.bankName) || null,
+    branch: values.get(SETTING_KEYS.bankBranch) || null,
+    iban: values.get(SETTING_KEYS.bankAccount) || null,
+    channel: values.get(SETTING_KEYS.paymentChannel) || null,
+  };
+}
+
+/** Last closed accounting day as YYYY-MM-DD, or null while no period is closed. */
+export async function loadBooksClosedThrough(
+  prisma: Pick<PrismaService, 'systemSetting'>,
+): Promise<string | null> {
+  const values = await textSettings(prisma, [SETTING_KEYS.booksClosedThrough]);
+  return values.get(SETTING_KEYS.booksClosedThrough) || null;
 }

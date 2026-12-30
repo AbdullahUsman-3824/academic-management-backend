@@ -1,5 +1,6 @@
 import { PATH_METADATA } from '@nestjs/common/constants';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { ALLOW_DURING_PASSWORD_CHANGE_KEY } from '../decorators/allow-during-password-change.decorator';
 import { PERMISSIONS_KEY } from '../decorators/require-permissions.decorator';
 import { PERMISSIONS } from '../constants/permissions';
 import { ROLE_PERMISSION_MAP } from '../constants/role-permission-map';
@@ -35,6 +36,7 @@ import { VouchersController } from '../../modules/finance/vouchers/vouchers.cont
 import { PaymentsController } from '../../modules/finance/payments/payments.controller';
 import { StudentFeesController } from '../../modules/finance/student-fees/student-fees.controller';
 import { ReportsController } from '../../modules/finance/reports/reports.controller';
+import { AuditLogController } from '../../modules/finance/audit-log/audit-log.controller';
 import { InitializationController } from '../../modules/initialization/controllers/initialization.controller';
 import { AdminDashboardController } from '../../modules/academic/controllers/admin-dashboard.controller';
 import { ResultsController } from '../../modules/courses-management/results/results.controller';
@@ -66,6 +68,7 @@ const CONTROLLERS = [
   PaymentsController,
   StudentFeesController,
   ReportsController,
+  AuditLogController,
   InitializationController,
   AdminDashboardController,
   ResultsController,
@@ -81,6 +84,8 @@ const CONTROLLERS = [
 const PUBLIC_ALLOWLIST = new Set([
   'AuthController.login',
   'AppController.getHello',
+  // Says only whether the API and its database answer, for uptime monitors.
+  'AppController.getHealth',
   // Institution name/logo for the login screen and printed documents.
   'SystemSettingsController.institutionConfig',
 ]);
@@ -98,6 +103,7 @@ const AUTH_ONLY_ALLOWLIST = new Set([
 type Handler = {
   id: string;
   isPublic: boolean;
+  allowedDuringPasswordChange: boolean;
   permissions: unknown[];
 };
 
@@ -127,6 +133,9 @@ function collectHandlers(): Handler[] {
       handlers.push({
         id: `${controller.name}.${key}`,
         isPublic,
+        allowedDuringPasswordChange:
+          Reflect.getMetadata(ALLOW_DURING_PASSWORD_CHANGE_KEY, method) ===
+          true,
         permissions: perms,
       });
     }
@@ -182,6 +191,15 @@ describe('Route security policy', () => {
     const registered = new Set<string>(CONTROLLERS.map((c) => c.name));
     expect(declared.length).toBeGreaterThan(0);
     expect(declared.filter((name) => !registered.has(name))).toEqual([]);
+  });
+
+  it('opens only session routes while a password change is pending', () => {
+    const open = handlers.filter((h) => h.allowedDuringPasswordChange);
+    expect(open.map((h) => h.id).sort()).toEqual([
+      'AuthController.getMe',
+      'AuthController.logout',
+      'AuthController.updatePassword',
+    ]);
   });
 
   it('marks @Public() ONLY on the approved allowlist', () => {

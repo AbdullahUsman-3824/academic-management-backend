@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import ExcelJS from 'exceljs';
 import type { CellValue as ExcelCellValue } from 'exceljs';
+import { loadWorkbook } from '../../../common/spreadsheet/load-workbook';
 import {
   ENTITY_DEFINITIONS,
   INSTRUCTIONS_SHEET,
@@ -254,14 +255,6 @@ function readWorksheet(worksheet: ExcelJS.Worksheet): {
     rowNumbers.push(rowNumber);
   });
   return { matrix, rowNumbers };
-}
-
-async function loadWorkbook(buffer: Buffer): Promise<ExcelJS.Workbook> {
-  const workbook = new ExcelJS.Workbook();
-  // The type declaration only accepts the Node buffer variant loosely.
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-  await workbook.xlsx.load(Buffer.from(buffer) as any);
-  return workbook;
 }
 
 function assertFile(file: { buffer: Buffer; size: number }) {

@@ -2,6 +2,8 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma } from '../../../generated/prisma/client';
@@ -10,6 +12,7 @@ import {
   FeePlanStatus,
 } from '../../../generated/prisma/enums';
 import { UpsertFeeStructureDto } from './dto/create-fee-plan.dto';
+import { isAdmin } from '../common/actor.util';
 import { auditEntry } from '../common/audit.util';
 import { paisaToAmount } from '../common/money.util';
 import {
@@ -49,11 +52,20 @@ export class FeePlansService {
   // ==========================================
 
   // GET /finance/fee-plans
+  /**
+   * One row per batch: its newest structure. While a draft waits for approval,
+   * `current` is the structure still in force.
+   */
   async listStructures() {
     const plans = await this.prisma.batchFeePlan.findMany({
       include: STRUCTURE_INCLUDE,
       orderBy: [{ batch: { name: 'asc' } }, { version: 'desc' }],
     });
+    const active = new Map(
+      plans
+        .filter((p) => p.status === FeePlanStatus.ACTIVE)
+        .map((p) => [p.batchId, p]),
+    );
     const seen = new Set<string>();
     return plans
       .filter((p) => {
@@ -61,7 +73,13 @@ export class FeePlansService {
         seen.add(p.batchId);
         return true;
       })
-      .map((p) => this.shape(p));
+      .map((p) => {
+        const current = active.get(p.batchId);
+        return {
+          ...this.shape(p),
+          current: current && current.id !== p.id ? this.shape(current) : null,
+        };
+      });
   }
 
   // GET /finance/fee-plans/batch/:batchId
@@ -78,6 +96,10 @@ export class FeePlansService {
   }
 
   // PUT /finance/fee-plans/batch/:batchId
+  /**
+   * Save a proposal for the batch's fees. The structure in force stays untouched
+   * until another person activates the draft; an admin's own goes in at once.
+   */
   async upsert(batchId: string, dto: UpsertFeeStructureDto, actorId?: string) {
     const batch = await this.prisma.batch.findUnique({
       where: { id: batchId },
@@ -86,23 +108,23 @@ export class FeePlansService {
     if (!batch) throw new NotFoundException('Batch not found');
 
     const rows = this.prepareComponents(dto);
-    const status = dto.status ?? FeePlanStatus.ACTIVE;
-
     const fields = {
       name: dto.name?.trim() || `${batch.name} fee structure`,
       graceDays: dto.graceDays ?? 0,
       dailyFineAmount: dto.dailyFineAmount ?? 0,
       fineCap: dto.fineCap ?? null,
       installmentCount: dto.installmentCount ?? 1,
-      status,
+      status: FeePlanStatus.DRAFT,
+      proposedById: actorId ?? null,
     };
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.lockBatch(tx, batchId);
         const latest = await tx.batchFeePlan.findFirst({
           where: { batchId },
           orderBy: { version: 'desc' },
-          include: { _count: { select: { feeRecords: true } } },
+          include: STRUCTURE_INCLUDE,
         });
 
         let plan: PlanRow;
@@ -119,13 +141,11 @@ export class FeePlansService {
             include: STRUCTURE_INCLUDE,
           });
           action = 'create_structure';
-        } else if (latest._count.feeRecords === 0) {
-          // Nothing has been assigned from this plan yet — edit in place.
+        } else if (latest.status === FeePlanStatus.DRAFT) {
           plan = await tx.batchFeePlan.update({
             where: { id: latest.id },
             data: {
               ...fields,
-              status,
               components: {
                 deleteMany: {},
                 create: rows,
@@ -135,12 +155,8 @@ export class FeePlansService {
           });
           action = 'update_structure';
         } else {
-          // The plan is already in use: archive it and publish a new version so
-          // historical fee records keep pointing at what they were assigned.
-          await tx.batchFeePlan.update({
-            where: { id: latest.id },
-            data: { status: FeePlanStatus.ARCHIVED },
-          });
+          // Never edit a structure that is or was in force: fee records keep
+          // pointing at exactly what they were assigned.
           plan = await tx.batchFeePlan.create({
             data: {
               batchId,
@@ -159,19 +175,63 @@ export class FeePlansService {
             entityId: plan.id,
             action,
             actorId,
-            afterJson: {
-              version: plan.version,
-              components: rows.map((r) => ({
-                code: r.code,
-                type: r.type,
-                amount: r.amount,
-              })),
-            },
+            beforeJson: latest ? this.terms(latest) : undefined,
+            afterJson: this.terms(plan),
             remarks: `Batch ${batch.name}`,
           }),
         });
 
+        if (await isAdmin(tx, actorId)) {
+          return this.putInForce(tx, plan, actorId);
+        }
         return this.shape(plan);
+      },
+      { timeout: 30_000 },
+    );
+  }
+
+  // POST /finance/fee-plans/:id/activate
+  /**
+   * Put a draft into force, only in the version the approver was looking at.
+   * Finance staff cannot approve their own draft; an admin can.
+   */
+  async activate(id: string, expectedUpdatedAt: string, actorId?: string) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const found = await tx.batchFeePlan.findUnique({
+          where: { id },
+          select: { batchId: true },
+        });
+        if (!found) throw new NotFoundException('Fee structure not found');
+        await this.lockBatch(tx, found.batchId);
+
+        const draft = await tx.batchFeePlan.findUniqueOrThrow({
+          where: { id },
+          include: STRUCTURE_INCLUDE,
+        });
+        if (draft.status !== FeePlanStatus.DRAFT) {
+          throw new ConflictException(
+            `This fee structure is already ${draft.status.toLowerCase()}`,
+          );
+        }
+        if (draft.updatedAt.getTime() !== new Date(expectedUpdatedAt).getTime()) {
+          throw new ConflictException(
+            'This fee structure was changed after you opened it; check the new amounts before approving',
+          );
+        }
+        const admin = await isAdmin(tx, actorId);
+        if (!admin && !draft.proposedById) {
+          throw new BadRequestException(
+            'Save this draft again before it can be approved: it is not known who proposed it',
+          );
+        }
+        if (!admin && (!actorId || draft.proposedById === actorId)) {
+          throw new ForbiddenException(
+            'You saved this fee structure, so another person must activate it',
+          );
+        }
+
+        return this.putInForce(tx, draft, actorId);
       },
       { timeout: 30_000 },
     );
@@ -180,6 +240,65 @@ export class FeePlansService {
   // ==========================================
   // PRIVATE HELPER METHODS
   // ==========================================
+
+  /** Make a draft the batch's active structure and retire the previous one. */
+  private async putInForce(
+    tx: Prisma.TransactionClient,
+    draft: PlanRow,
+    actorId?: string,
+  ) {
+    const previous = await tx.batchFeePlan.findFirst({
+      where: { batchId: draft.batchId, status: FeePlanStatus.ACTIVE },
+      include: STRUCTURE_INCLUDE,
+    });
+    await tx.batchFeePlan.updateMany({
+      where: { batchId: draft.batchId, status: FeePlanStatus.ACTIVE },
+      data: { status: FeePlanStatus.ARCHIVED },
+    });
+    const plan = await tx.batchFeePlan.update({
+      where: { id: draft.id },
+      data: {
+        status: FeePlanStatus.ACTIVE,
+        activatedById: actorId ?? null,
+        activatedAt: new Date(),
+      },
+      include: STRUCTURE_INCLUDE,
+    });
+    await tx.auditLog.create({
+      data: auditEntry({
+        entity: 'BatchFeePlan',
+        entityId: draft.id,
+        action: 'activate_structure',
+        actorId,
+        beforeJson: previous ? this.terms(previous) : undefined,
+        afterJson: this.terms(plan),
+        remarks: `Batch ${plan.batch.name}`,
+      }),
+    });
+    return this.shape(plan);
+  }
+
+  /** Changes to one batch's structures run one after the other. */
+  private async lockBatch(tx: Prisma.TransactionClient, batchId: string) {
+    await tx.$executeRaw`SELECT 1 FROM "batches" WHERE "id" = ${batchId}::uuid FOR UPDATE`;
+  }
+
+  /** A structure as it is kept in the audit log. */
+  private terms(plan: PlanRow) {
+    return {
+      version: plan.version,
+      status: plan.status,
+      graceDays: plan.graceDays,
+      dailyFineAmount: plan.dailyFineAmount.toString(),
+      fineCap: plan.fineCap?.toString() ?? null,
+      installmentCount: plan.installmentCount,
+      components: plan.components.map((c) => ({
+        code: c.code,
+        type: c.type,
+        amount: c.amount.toString(),
+      })),
+    };
+  }
 
   /**
    * The batch's current structure: the one active/draft plan, else the newest
@@ -236,6 +355,7 @@ export class FeePlansService {
       challanRows: challanRows(plain),
       batch: plan.batch,
       feeRecords: plan._count.feeRecords,
+      proposedById: plan.proposedById,
       updatedAt: plan.updatedAt,
     };
   }

@@ -1,3 +1,4 @@
+import { IsProfileImage } from '../../../../common/validators/is-profile-image.decorator';
 import {
   IsString,
   IsNotEmpty,
@@ -35,18 +36,22 @@ export class CreateStudentDto {
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(50)
   stdRegNumber!: string;
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(100)
   firstName!: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   middleName?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   lastName?: string;
 
   @IsOptional()
@@ -63,39 +68,46 @@ export class CreateStudentDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(20)
   cnic?: string;
 
   @IsOptional()
-  @IsString()
-  @MaxLength(3_000_000)
+  @IsProfileImage()
   profileImageUrl?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(30)
   phone?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   address?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   city?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   guardianName?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   guardianRelation?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(30)
   guardianPhone?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(20)
   guardianCnic?: string;
 
   @IsOptional()
@@ -110,8 +122,9 @@ export class CreateStudentDto {
   scholarshipType?: ScholarshipType;
 
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
+  @Max(9_999_999_999.99)
   scholarshipValue?: number;
 
   @IsOptional()

@@ -4,6 +4,7 @@ import {
   IsUUID,
   IsEnum,
   IsOptional,
+  MaxLength,
 } from 'class-validator';
 import { AcademicSessionStatus } from '../../../generated/prisma/client';
 import { PartialType } from '@nestjs/mapped-types';
@@ -13,6 +14,7 @@ export class CreateAcademicSessionDto {
   academicYearId!: string;
 
   @IsString()
+  @MaxLength(100)
   name!: string;
 
   @IsDateString()

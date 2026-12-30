@@ -9,7 +9,10 @@ import { PermissionsGuard } from './permissions.guard';
 /**
  * Builds a minimal ExecutionContext whose HTTP request carries the given user.
  */
-function mockContext(user?: { roleId: string }): ExecutionContext {
+function mockContext(user?: {
+  roleId: string;
+  mustChangePassword?: boolean;
+}): ExecutionContext {
   return {
     switchToHttp: () => ({
       getRequest: () => ({ user }),
@@ -21,14 +24,14 @@ function mockContext(user?: { roleId: string }): ExecutionContext {
 
 describe('PermissionsGuard', () => {
   let guard: PermissionsGuard;
-  let reflector: { getAllAndOverride: jest.Mock };
+  let reflector: { getAllAndOverride: jest.Mock; get: jest.Mock };
   let prisma: {
     role: { findUnique: jest.Mock };
     rolePermission: { count: jest.Mock };
   };
 
   beforeEach(async () => {
-    reflector = { getAllAndOverride: jest.fn() };
+    reflector = { getAllAndOverride: jest.fn(), get: jest.fn() };
     prisma = {
       role: { findUnique: jest.fn() },
       rolePermission: { count: jest.fn() },
@@ -95,6 +98,17 @@ describe('PermissionsGuard', () => {
     await expect(
       guard.canActivate(mockContext({ roleId: 'finance1' })),
     ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('blocks unmarked routes until a pending password change is done', async () => {
+    const user = { roleId: 'student1', mustChangePassword: true };
+    reflector.getAllAndOverride.mockReturnValue(undefined);
+
+    await expect(guard.canActivate(mockContext(user))).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    reflector.get.mockReturnValue(true);
+    await expect(guard.canActivate(mockContext(user))).resolves.toBe(true);
   });
 
   it('denies a request with no authenticated user', async () => {

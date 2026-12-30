@@ -20,8 +20,9 @@ import { PERMISSIONS } from '../../../common/constants/permissions';
 import type { SafeUser } from '../../../common/types/user';
 import { VouchersService } from './vouchers.service';
 import { IssueVoucherDto } from './dto/issue-voucher.dto';
+import { IssueCustomVoucherDto } from './dto/issue-custom-voucher.dto';
 import { ReissueVoucherDto } from './dto/reissue-voucher.dto';
-import { ApplyFineDto } from './dto/apply-fine.dto';
+import { ApplyFineDto, DecideWaiverDto } from './dto/apply-fine.dto';
 import { QueryVouchersDto } from './dto/query-vouchers.dto';
 import {
   ClassBlockDto,
@@ -49,9 +50,18 @@ export class VouchersController {
     return { success: true, data: result.data };
   }
 
+  // Preview The Challan Template With Sample Data
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
+  @Get('template-preview')
+  async templatePreview(@Res() res: Response) {
+    const html = await this.service.templatePreviewHtml();
+    res.type('html').send(html);
+  }
+
   // Print Student Vouchers
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_PRINT)
-  @Get('print-student')
+  @Post('print-student')
+  @HttpCode(HttpStatus.OK)
   async printStudent(
     @Query('studentId', ParseUUIDPipe) studentId: string,
     @CurrentUser() user: SafeUser,
@@ -75,6 +85,21 @@ export class VouchersController {
   @HttpCode(HttpStatus.CREATED)
   async issue(@Body() dto: IssueVoucherDto, @CurrentUser() user: SafeUser) {
     const data = await this.service.issue(dto, user.id);
+    return { success: true, message: 'Challan issued', data };
+  }
+
+  // Issue Voucher For A Custom Amount
+  @RequirePermissions(
+    PERMISSIONS.FEE_VOUCHER_ISSUE,
+    PERMISSIONS.FEE_INSTALLMENT_UPDATE,
+  )
+  @Post('issue-custom')
+  @HttpCode(HttpStatus.CREATED)
+  async issueCustom(
+    @Body() dto: IssueCustomVoucherDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.issueCustom(dto, user.id);
     return { success: true, message: 'Challan issued', data };
   }
 
@@ -114,12 +139,13 @@ export class VouchersController {
 
   // Print Class Vouchers
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_PRINT)
-  @Get('classes/print')
+  @Post('classes/print')
+  @HttpCode(HttpStatus.OK)
   async printClass(
     @Query('batchId', ParseUUIDPipe) batchId: string,
     @CurrentUser() user: SafeUser,
     @Res() res: Response,
-    @Query('sectionId') sectionId?: string,
+    @Query('sectionId', new ParseUUIDPipe({ optional: true })) sectionId?: string,
   ) {
     const html = await this.service.printClassHtml(
       { batchId, ...(sectionId ? { sectionId } : {}) },
@@ -157,7 +183,39 @@ export class VouchersController {
     @CurrentUser() user: SafeUser,
   ) {
     const data = await this.service.applyFine(id, dto, user.id);
-    return { success: true, message: 'Fine applied', data };
+    return {
+      success: true,
+      message:
+        data.waiverFineAmount != null
+          ? 'Fine waiver sent for approval by another person'
+          : 'Fine applied',
+      data,
+    };
+  }
+
+  // Approve Fine Waiver
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_APPLY_FINE)
+  @Post(':id/fine-waiver/approve')
+  @HttpCode(HttpStatus.OK)
+  async approveWaiver(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: DecideWaiverDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.approveWaiver(id, dto, user.id);
+    return { success: true, message: 'Fine waiver approved', data };
+  }
+
+  // Reject Fine Waiver
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_APPLY_FINE)
+  @Post(':id/fine-waiver/reject')
+  @HttpCode(HttpStatus.OK)
+  async rejectWaiver(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.rejectWaiver(id, user.id);
+    return { success: true, message: 'Fine waiver rejected', data };
   }
 
   // Cancel Voucher
@@ -173,7 +231,8 @@ export class VouchersController {
 
   // Print Voucher
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_PRINT)
-  @Get(':id/print')
+  @Post(':id/print')
+  @HttpCode(HttpStatus.OK)
   async print(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: SafeUser,

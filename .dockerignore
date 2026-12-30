@@ -1,0 +1,17 @@
+# Everything secret, generated or irrelevant stays out of the image.
+.env*
+.git
+.github
+.agents
+.claude
+.windsurf
+backups
+*.dump
+*.dump.gpg
+coverage
+dist
+docs
+graphify-out
+node_modules
+src/generated
+*.tsbuildinfo

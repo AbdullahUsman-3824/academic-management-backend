@@ -1,4 +1,12 @@
-import { IsArray, IsIn, IsNumber, IsOptional, Min } from 'class-validator';
+import {
+  IsArray,
+  IsIn,
+  IsNumber,
+  IsOptional,
+  Min,
+  ArrayMaxSize,
+  Max,
+} from 'class-validator';
 
 /**
  * Split a student's outstanding fee into installments. A student can only
@@ -13,7 +21,9 @@ export class SplitInstallmentsDto {
 
   @IsOptional()
   @IsArray()
-  @IsNumber({}, { each: true })
+  @IsNumber({ maxDecimalPlaces: 2 }, { each: true })
   @Min(0, { each: true })
+  @Max(9_999_999_999.99, { each: true })
+  @ArrayMaxSize(3)
   amounts?: number[];
 }

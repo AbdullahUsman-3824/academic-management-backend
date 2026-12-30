@@ -18,7 +18,7 @@ import type { SafeUser } from '../../../common/types/user';
 import { PaymentsService } from './payments.service';
 import { RecordPaymentDto } from './dto/record-payment.dto';
 import { QueryPaymentsDto } from './dto/query-payments.dto';
-import { PaymentActionDto } from './dto/payment-action.dto';
+import { PaymentActionDto, ReversePaymentDto } from './dto/payment-action.dto';
 
 @Controller('finance/payments')
 @UseGuards(JwtAuthGuard)
@@ -78,7 +78,7 @@ export class PaymentsController {
   @Post(':id/reverse')
   async reverse(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: PaymentActionDto,
+    @Body() body: ReversePaymentDto,
     @CurrentUser() user: SafeUser,
   ) {
     const data = await this.service.reverse(id, user.id, body.reason);

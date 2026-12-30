@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Post,
   Put,
   UseGuards,
 } from '@nestjs/common';
@@ -13,7 +14,10 @@ import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { PERMISSIONS } from '../../../common/constants/permissions';
 import type { SafeUser } from '../../../common/types/user';
 import { FeePlansService } from './fee-plans.service';
-import { UpsertFeeStructureDto } from './dto/create-fee-plan.dto';
+import {
+  ActivateFeeStructureDto,
+  UpsertFeeStructureDto,
+} from './dto/create-fee-plan.dto';
 
 @Controller('finance/fee-plans')
 @UseGuards(JwtAuthGuard)
@@ -45,6 +49,25 @@ export class FeePlansController {
     @CurrentUser() user: SafeUser,
   ) {
     const data = await this.service.upsert(batchId, dto, user.id);
-    return { success: true, message: 'Fee structure saved', data };
+    return {
+      success: true,
+      message:
+        data.status === 'ACTIVE'
+          ? 'Fee structure is now in force'
+          : 'Fee structure saved; another person must activate it',
+      data,
+    };
+  }
+
+  // Activate Batch Fee Plan
+  @RequirePermissions(PERMISSIONS.BATCH_FEE_PLAN_UPDATE)
+  @Post(':id/activate')
+  async activate(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ActivateFeeStructureDto,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.service.activate(id, dto.updatedAt, user.id);
+    return { success: true, message: 'Fee structure is now in force', data };
   }
 }

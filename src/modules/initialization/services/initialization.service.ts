@@ -321,6 +321,11 @@ export class InitializationService {
   }
 
   // POST /initialization/commit
+  /** First passwords of the accounts the import created, for a private handover. */
+  credentials() {
+    return this.importer.importedCredentials();
+  }
+
   async commit() {
     const run = await this.currentRun();
     if (run.status === 'COMPLETED') {

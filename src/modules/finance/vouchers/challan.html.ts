@@ -53,9 +53,13 @@ const COPIES = [
   'COLLEGE COPY',
 ] as const;
 
-const GREEN = '#006837';
-const PALE = '#eef7f1';
-const COPY_GREEN = '#3f8a68';
+/** The page's only script. The API's CSP allows it by hash. */
+export const PRINT_SCRIPT =
+  'window.onload = function () { setTimeout(function () { window.print(); }, 250); };';
+
+const GREEN = '#087443';
+const PALE = '#e8f2ec';
+const GRID = '#aabdb2';
 
 const esc = (v: string | number | boolean | null | undefined): string =>
   String(v ?? '')
@@ -71,15 +75,25 @@ export interface ChallanInstitutionSettings {
   contactEmail?: string;
   contactPhone?: string;
   websiteUrl?: string;
+  /** Lines printed under the college name, one per affiliation. */
+  affiliations?: string;
   timezone?: string;
   dateFormat?: 'DD-MM-YYYY' | 'MM-DD-YYYY' | 'YYYY-MM-DD';
   currency?: string;
 }
 
 const DEFAULT_INSTITUTION: Required<ChallanInstitutionSettings> = {
-  name: 'Institution', logo: '', address: '',
-  contactEmail: '', contactPhone: '', websiteUrl: '',
-  timezone: 'Asia/Karachi', dateFormat: 'YYYY-MM-DD', currency: 'PKR',
+  name: 'Muhammadan Law College Sahiwal',
+  logo: '',
+  address: '6-A Stadium Road, Sahiwal',
+  contactEmail: '',
+  contactPhone: '040-4221132, 0300-9693059',
+  websiteUrl: '',
+  affiliations:
+    'Affiliated with University of the Punjab\nApproved by The Pakistan Bar Council',
+  timezone: 'Asia/Karachi',
+  dateFormat: 'DD-MM-YYYY',
+  currency: 'PKR',
 };
 
 const fmtDate = (iso: string | null | undefined, settings: Required<ChallanInstitutionSettings>): string => {
@@ -239,13 +253,69 @@ function challanLines(s: ChallanSnapshot, currency: string): Array<{ label: stri
   ];
 }
 
+/** Arial advance widths (thousandths of an em) for the characters a challan prints. */
+const CHAR_EM: Record<string, number> = {
+  ' ': 278, '!': 278, '"': 355, '#': 556, '$': 556, '%': 889, '&': 667, "'": 191,
+  '(': 333, ')': 333, '*': 389, '+': 584, ',': 278, '-': 333, '.': 278, '/': 278,
+  ':': 278, ';': 278, '<': 584, '=': 584, '>': 584, '?': 556, '@': 1015,
+  A: 667, B: 667, C: 722, D: 722, E: 667, F: 611, G: 778, H: 722, I: 278, J: 500,
+  K: 667, L: 556, M: 833, N: 722, O: 778, P: 667, Q: 778, R: 722, S: 667, T: 611,
+  U: 722, V: 667, W: 944, X: 667, Y: 667, Z: 611,
+  '[': 278, '\\': 278, ']': 278, '^': 469, '_': 556, '`': 333,
+  a: 556, b: 556, c: 500, d: 556, e: 556, f: 278, g: 556, h: 556, i: 222, j: 222,
+  k: 500, l: 222, m: 833, n: 556, o: 556, p: 556, q: 556, r: 333, s: 500, t: 278,
+  u: 556, v: 500, w: 722, x: 500, y: 500, z: 500,
+  '{': 334, '|': 260, '}': 334, '~': 584,
+};
+
+/** Rough Arial width of a string in points. */
+const textWidth = (text: string, size: number): number => {
+  let em = 0;
+  for (const ch of text) em += (CHAR_EM[ch] ?? (/[0-9]/.test(ch) ? 556 : 556)) / 1000;
+  return em * size;
+};
+
+const VALUE_SIZE = 6.5;
+const NET_SIZE = 16;
+
+/** Largest font size (down to 3.3pt) that keeps a value inside its form line. */
+function fitSize(text: string, lineWidth: number): number {
+  const available = lineWidth - 1.5;
+  const width = textWidth(text, VALUE_SIZE);
+  if (width <= available) return VALUE_SIZE;
+  return Math.max(3.3, Math.floor((VALUE_SIZE * available * 10) / width) / 10);
+}
+
+/** Largest bold size (down to 7pt) that keeps the net amount inside its band. */
+function netAmountSize(text: string, maxWidth: number): number {
+  const width = textWidth(text, NET_SIZE) * 1.07;
+  if (width <= maxWidth) return NET_SIZE;
+  return Math.max(7, Math.floor((NET_SIZE * maxWidth * 10) / width) / 10);
+}
+
+function valueSpan(text: string | null | undefined, lineWidth: number): string {
+  const value = String(text ?? '').trim();
+  if (!value) return '';
+  return `<span class="fv" style="font-size:${fitSize(value, lineWidth).toFixed(1)}pt">${esc(value)}</span>`;
+}
+
+type Tone = 'gray' | 'green';
+
+/** An underlined blank of the form, with the value written above it. */
+function fill(text: string | null | undefined, width: number, tone: Tone, marginLeft?: number): string {
+  return `<span class="fil ${tone}" style="width:${width}pt${
+    marginLeft ? `;margin-left:${marginLeft}pt` : ''
+  }">${valueSpan(text, width)}</span>`;
+}
+
 const styles = (logo: string) => `
-  @page { size: A4 landscape; margin: 7mm; }
+  @page { size: A4 landscape; margin: 7mm 5.5mm; }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
   body {
     font-family: Arial, Helvetica, sans-serif;
-    color: #111;
+    font-size: 8pt;
+    color: #222;
     background: #fff;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
@@ -253,56 +323,160 @@ const styles = (logo: string) => `
   .sheet {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    border: 1.2pt solid ${GREEN};
+    width: 286mm;
+    min-height: 195.8mm;
+    border: 1pt solid ${GREEN};
     page-break-after: always;
     break-after: page;
   }
   .sheet:last-child { page-break-after: auto; break-after: auto; }
-  .copy { padding: 2.4mm 2.6mm; }
-  .copy + .copy { border-left: 0.6pt solid ${GREEN}; }
-  .crest { width: 10mm; height: 10mm; margin: 0 auto 1mm; background: url("${esc(logo || LOGO_DATA_URI)}") center/contain no-repeat; }
-  .college { text-align: center; color: ${GREEN}; font-weight: 700; text-transform: uppercase; font-size: 7.4pt; line-height: 1.2; }
-  .affil { text-align: center; font-size: 5.4pt; color: #222; line-height: 1.4; margin-top: 1mm; }
-  .rule { border-top: 0.7pt solid ${GREEN}; margin: 1.6mm 0 2mm; }
-  .row { display: flex; gap: 1.6mm; margin-bottom: 1.7mm; }
-  .fld { flex: 1; min-width: 0; }
-  .fld label { color: ${GREEN}; font-weight: 700; font-size: 5.6pt; display: block; line-height: 1.25; }
-  .val { border-bottom: 0.6pt solid #333; min-height: 3.8mm; font-size: 6.6pt; font-weight: 500; padding: 0 0.4mm; }
-  .val.wrap { white-space: normal; word-break: break-all; }
-  table { width: 100%; border-collapse: collapse; margin: 1.6mm 0; }
-  th {
-    background: ${PALE}; color: ${GREEN}; font-size: 5.8pt; text-transform: uppercase;
-    border: 0.6pt solid ${GREEN}; padding: 1.1mm; text-align: center; font-weight: 700;
+  .copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 0 5.8pt 1.95pt 3pt;
   }
-  td { border: 0.6pt solid ${GREEN}; padding: 1.3mm 1mm; font-size: 6.4pt; height: 5mm; vertical-align: top; }
-  td.amt { text-align: right; font-weight: 400; width: 30%; }
-  .tot { display: flex; gap: 1.6mm; margin: 1.2mm 0; }
-  .words, .bankline { margin-bottom: 1.6mm; }
-  .sig { display: flex; gap: 2mm; margin-top: 4.2mm; }
-  .sig > div { flex: 1; text-align: center; }
-  .sigline { border-bottom: 0.6pt solid #333; height: 6.5mm; }
-  .siglabel { font-size: 5.6pt; color: ${GREEN}; font-weight: 700; margin-top: 0.9mm; }
-  .auth { margin-top: 3mm; text-align: center; }
-  .auth .sigline { margin: 0 8mm; }
-  .disclaimer { font-size: 5pt; color: #444; text-align: center; margin-top: 2mm; }
+  .copy + .copy { border-left: 1pt solid ${GREEN}; }
+  .crest {
+    width: 28.4pt;
+    height: 27.2pt;
+    margin: 3.35pt auto 0;
+    background: url("${esc(logo || LOGO_DATA_URI)}") center/contain no-repeat;
+  }
+  .college {
+    margin-top: 1.65pt;
+    text-align: center;
+    color: ${GREEN};
+    font-weight: 700;
+    text-transform: uppercase;
+    font-size: 12pt;
+    line-height: 13.4pt;
+  }
+  .affil { margin-top: -0.6pt; text-align: center; color: #000; font-size: 9pt; line-height: 10.3pt; }
+  .contact { margin-top: -0.65pt; text-align: center; color: #555; font-size: 8pt; line-height: 9pt; }
+  .nw { white-space: nowrap; }
+  .r { display: flex; align-items: flex-start; }
+  .r2 { margin-top: 2.94pt; }
+  .r2 + .r2 { margin-top: 1.6pt; }
+  .lb { flex: none; color: ${GREEN}; font-weight: 700; line-height: 8.64pt; }
+  .lc { width: 49.1pt; }
+  .rc { width: 37.4pt; margin-left: 3.8pt; }
+  .fil {
+    flex: none;
+    position: relative;
+    height: 7.96pt;
+    border-bottom: 0.8pt solid #555;
+  }
+  .fil.green { border-bottom-color: ${GREEN}; }
+  .fv {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0.2pt;
+    display: flex;
+    justify-content: center;
+    white-space: nowrap;
+    line-height: 1;
+    font-weight: 400;
+    color: #000;
+  }
+  .sem { margin-top: 1.6pt; }
+  .reg { margin-top: 8.64pt; }
+  .mob { margin-top: 9.12pt; }
+  .items {
+    width: 100%;
+    margin-top: 17.5pt;
+    border-collapse: collapse;
+    table-layout: fixed;
+    border-left: 0.5pt solid ${GRID};
+    border-right: 0.5pt solid ${GRID};
+  }
+  .items th {
+    height: 19.7pt;
+    padding: 1pt 1pt 0;
+    vertical-align: top;
+    background: ${PALE};
+    color: ${GREEN};
+    font-size: 8pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    text-align: center;
+    border-bottom: 0.5pt solid ${GRID};
+  }
+  .items td {
+    height: var(--row-h, 20.4pt);
+    padding: 0 1pt 1.4pt;
+    vertical-align: bottom;
+    font-size: 8pt;
+    font-weight: 400;
+    color: #222;
+    border-bottom: 0.5pt solid ${GRID};
+  }
+  .items th + th, .items td + td { border-left: 0.5pt solid ${GRID}; }
+  .items td.amt { text-align: right; }
+  .items.dense td { font-size: 7pt; padding-bottom: 0.5pt; }
+  .t1 { margin-top: 13.6pt; }
+  .t2 { margin-top: 6.9pt; }
+  .net {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4pt;
+    margin-top: 6.8pt;
+    padding: 3pt 5pt 3pt 4.5pt;
+    background: ${PALE};
+    border: 0.9pt solid ${GREEN};
+    border-radius: 1.2pt;
+  }
+  .net .nl {
+    flex: none;
+    color: ${GREEN};
+    font-size: 8pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.25pt;
+    line-height: 1;
+  }
+  .net .na {
+    flex: none;
+    color: ${GREEN};
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .fl { margin-top: 8.2pt; }
+  .fl.words { margin-top: 8.6pt; }
+  .fl .lb { display: block; }
+  .fl .ul {
+    position: relative;
+    width: 146.4pt;
+    height: 0;
+    margin-top: 7.6pt;
+    border-top: 0.6pt solid #555;
+  }
+  .fl .ul.dark { border-top: 0.8pt solid #222; }
+  .fl .ul .fv { bottom: 0.5pt; }
+  .end { margin-top: auto; }
+  .sigs { display: flex; margin-left: 10.74pt; gap: 13.35pt; }
+  .sigcol { width: 79.92pt; text-align: center; }
+  .sigline { height: 0; border-top: 0.6pt solid #666; }
+  .siglabel { color: #555; line-height: 8.64pt; }
+  .auth { margin-top: 25.96pt; text-align: center; }
+  .auth .sigline { width: 115.4pt; margin: 0 auto; }
+  .disclaimer { margin-top: 0.4pt; text-align: center; color: #555; line-height: 8.64pt; }
   .copylabel {
-    text-align: center; color: ${COPY_GREEN}; font-weight: 600; text-transform: uppercase;
-    font-size: 6.2pt; letter-spacing: 0.3pt; margin-top: 2.4mm;
+    margin-top: 8.66pt;
+    text-align: center;
+    color: ${GREEN};
+    font-weight: 700;
+    text-transform: uppercase;
+    line-height: 8.64pt;
   }
-  @media screen { body { padding: 10mm; } .sheet { max-width: 283mm; margin: 0 auto 8mm; box-shadow: 0 1px 6px rgba(0,0,0,.18); } }
+  @media screen {
+    body { padding: 10mm; }
+    .sheet { margin: 0 auto 8mm; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.18); }
+  }
 `;
-
-function field(label: string, value: string | null | undefined): string {
-  return `<div class="fld"><label>${esc(label)}</label><div class="val${
-    value ? '' : ' blank'
-  }">${esc(value ?? '')}</div></div>`;
-}
-
-function fullField(label: string, value: string | null | undefined): string {
-  return `<div class="words"><label style="color:${GREEN};font-weight:700;font-size:5.6pt">${esc(
-    label,
-  )}</label><div class="val wrap">${esc(value ?? '')}</div></div>`;
-}
 
 /** One copy of the challan (identical content, different bottom label). */
 function copyColumn(s: ChallanSnapshot, copyLabel: string, institution: Required<ChallanInstitutionSettings>): string {
@@ -314,12 +488,34 @@ function copyColumn(s: ChallanSnapshot, copyLabel: string, institution: Required
     )
     .join('');
 
+  const affiliations = (institution.affiliations ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map(esc)
+    .join('<br>');
+
+  const phoneHtml = institution.contactPhone?.trim()
+    ? `Ph: ${institution.contactPhone
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .map((part) => `<span class="nw">${esc(part)}</span>`)
+        .join(', ')}`
+    : '';
+  const contact = [
+    esc(institution.address),
+    phoneHtml,
+    esc(institution.contactEmail),
+    esc(institution.websiteUrl),
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
   const semesterValue =
     s.semesterNumber != null
-      ? `Semester ${s.semesterNumber}${s.section ? ` - Section ${s.section}` : ''}`
-      : s.section
-        ? `Section ${s.section}`
-        : '';
+      ? `${s.semesterNumber}${s.section ? ` - ${s.section}` : ''}`
+      : s.section ?? '';
 
   const totalFee = money(
     (toPaisa(s.amountDue) / 100).toFixed(2),
@@ -331,69 +527,96 @@ function copyColumn(s: ChallanSnapshot, copyLabel: string, institution: Required
   const netPayable = money(s.totalAmount, institution.currency);
   const bankBranch = [s.bank?.name, s.bank?.branch].filter(Boolean).join(' / ');
   const account = s.accountNumber ?? s.bank?.iban ?? '';
+  const dueDate = fmtDate(s.dueDate ?? s.installment?.dueDate ?? s.validUntil, institution);
+  const words = amountInWords(s.totalAmount);
+  const amountInWordsValue = words ? `${institution.currency} ${words}` : '';
+  // Four DESCRIPTION rows sit at the form's 20.4pt; everything above the
+  // signature block leaves ~96pt for rows, so longer lists share it instead
+  // of spilling the sheet onto a second page. Past nine rows the type steps
+  // down a point so the rows can get shorter still.
+  const dense = lines.length > 9;
+  const rowH = Math.min(20.4, Math.max(dense ? 8.7 : 10.5, 96 / lines.length));
 
   return `<section class="copy">
   <div class="crest"></div>
-  <div class="college">${esc(institution.name)}${institution.address ? `<br>${esc(institution.address)}` : ''}</div>
-  <div class="affil">
-    ${[institution.contactPhone, institution.contactEmail, institution.websiteUrl].filter(Boolean).map(esc).join(' | ')}
-  </div>
-  <div class="rule"></div>
+  <div class="college">${esc(institution.name)}</div>
+  <div class="affil">${affiliations}</div>
+  <div class="contact">${contact}</div>
 
-  <div class="row">
-    ${field('Challan No.', s.voucherNo)}
-    ${field('Issue Date', fmtDate(s.issuedAt, institution))}
+  <div class="r r2">
+    <span class="lb lc">Challan No.</span>${fill(s.voucherNo, 53.4, 'gray')}
+    <span class="lb rc">Issue Date</span>${fill(fmtDate(s.issuedAt, institution), 40.3, 'gray')}
   </div>
-  <div class="row">
-    ${field('Student Name', s.student?.name)}
-    ${field('Roll No.', s.student?.regNo)}
+  <div class="r r2">
+    <span class="lb lc">Student Name</span>${fill(s.student?.name, 53.4, 'gray')}
+    <span class="lb rc">Roll No.</span>${fill(s.student?.regNo, 40.3, 'gray')}
   </div>
-  <div class="row">
-    ${field("Father's Name", s.fatherName)}
-    ${field('Session', s.sessionRange || s.session)}
+  <div class="r r2">
+    <span class="lb lc">Father's Name</span>${fill(s.fatherName, 53.4, 'gray')}
+    <span class="lb rc">Session</span>${fill(s.sessionRange || s.session, 40.3, 'gray')}
   </div>
-  <div class="row">
-    ${field('Semester:', semesterValue)}
+  <div class="r sem">
+    <span class="lb">Semester:</span>${fill(semesterValue, 39.84, 'green', 2.7)}
   </div>
-  <div class="row">
-    ${field('Registration No.:', s.student?.regNo)}
+  <div class="r reg">
+    <span class="lb">Registration No.:</span>${fill(s.student?.regNo, 75.84, 'green', 2.3)}
   </div>
-  <div class="row">
-    ${field('Mobile no.:', s.mobile)}
+  <div class="r mob">
+    <span class="lb">Mobile no.:</span>${fill(s.mobile, 102.24, 'green', 1.2)}
   </div>
 
-  <table>
-    <thead><tr><th>Description</th><th class="amt">Amount</th></tr></thead>
+  <table class="items${dense ? ' dense' : ''}" style="--row-h:${rowH.toFixed(2)}pt">
+    <colgroup><col style="width:69%" /><col style="width:31%" /></colgroup>
+    <thead><tr><th>Description</th><th>Amount</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>
 
-  <div class="tot">
-    ${field('Total Fee:', totalFee)}
-    ${field('Due Date:', fmtDate(s.dueDate ?? s.installment?.dueDate ?? s.validUntil, institution))}
+  <div class="r t1">
+    <span class="lb">Total Fee:</span>${fill(totalFee, 62.2, 'green', 1)}
+    <span class="lb" style="margin-left:2.5pt">Due Date:</span>${fill(dueDate, 44.44, 'green', 2.3)}
   </div>
-  <div class="tot">
-    ${field('Late Fee (if any):', lateFee)}
-    ${field('Net Payable:', netPayable)}
+  <div class="r t2">
+    <span class="lb">Late Fee (if any):</span>${fill(lateFee, 62.2, 'green', 2.9)}
+  </div>
+  <div class="net">
+    <span class="nl">Net Payable</span>
+    <span class="na" style="font-size:${netAmountSize(netPayable, 114).toFixed(1)}pt">${esc(netPayable)}</span>
   </div>
 
-  ${fullField('Amount in Words:', `${institution.currency} ${amountInWords(s.totalAmount)}`)}
-  ${fullField('Bank / Branch:', bankBranch)}
-  ${fullField('Account Number:', account)}
+  <div class="fl words">
+    <div class="lb">Amount in Words:</div>
+    <div class="ul dark">${valueSpan(amountInWordsValue, 146.4)}</div>
+  </div>
+  <div class="fl">
+    <div class="lb">Bank / Branch:</div>
+    <div class="ul">${valueSpan(bankBranch, 146.4)}</div>
+  </div>
+  <div class="fl">
+    <div class="lb">Account Number:</div>
+    <div class="ul">${valueSpan(account, 146.4)}</div>
+  </div>
 
-  <div class="sig">
-    <div><div class="sigline"></div><div class="siglabel">Bank Stamp / Cashier</div></div>
-    <div><div class="sigline"></div><div class="siglabel">Depositors Signature</div></div>
+  <div class="end">
+    <div class="sigs">
+      <div class="sigcol"><div class="sigline"></div><div class="siglabel">Bank Stamp / Cashier</div></div>
+      <div class="sigcol"><div class="sigline"></div><div class="siglabel">Depositors Signature</div></div>
+    </div>
+    <div class="auth">
+      <div class="sigline"></div>
+      <div class="siglabel">Authorized Signature</div>
+    </div>
+    <div class="disclaimer">Valid only with official bank / college receipt.</div>
+    <div class="copylabel">${esc(copyLabel)}</div>
   </div>
-  <div class="auth">
-    <div class="sigline"></div>
-    <div class="siglabel">Authorized Signature</div>
-  </div>
-  <div class="disclaimer">Valid only with official bank / college receipt.</div>
-  <div class="copylabel">${esc(copyLabel)}</div>
 </section>`;
 }
 
-function documentBody(sheets: string, title: string, logo: string): string {
+function documentBody(
+  sheets: string,
+  title: string,
+  logo: string,
+  autoPrint = true,
+): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -402,8 +625,7 @@ function documentBody(sheets: string, title: string, logo: string): string {
 <style>${styles(logo)}</style>
 </head>
 <body>
-${sheets}
-  <script>window.onload = function () { setTimeout(function () { window.print(); }, 250); };</script>
+${sheets}${autoPrint ? `\n  <script>${PRINT_SCRIPT}</script>` : ''}
 </body>
 </html>`;
 }
@@ -413,10 +635,19 @@ function resolvedSettings(settings?: ChallanInstitutionSettings): Required<Chall
   return { ...DEFAULT_INSTITUTION, ...settings };
 }
 
-export function renderChallanHtml(s: ChallanSnapshot, settings?: ChallanInstitutionSettings): string {
+export function renderChallanHtml(
+  s: ChallanSnapshot,
+  settings?: ChallanInstitutionSettings,
+  options?: { autoPrint?: boolean },
+): string {
   const institution = resolvedSettings(settings);
   const sheet = `<div class="sheet">${COPIES.map((c) => copyColumn(s, c, institution)).join('')}</div>`;
-  return documentBody(sheet, `Fee Challan ${s.voucherNo}`, institution.logo);
+  return documentBody(
+    sheet,
+    `Fee Challan ${s.voucherNo}`,
+    institution.logo,
+    options?.autoPrint ?? true,
+  );
 }
 
 /** Bulk print: one page (four copies) per challan. */

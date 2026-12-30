@@ -85,8 +85,11 @@ export class StudentsController {
   // Get Student By ID
   @Get(':id')
   @RequirePermissions(PERMISSIONS.STUDENT_READ)
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const data = await this.studentsService.findOne(id);
+  async findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: SafeUser,
+  ) {
+    const data = await this.studentsService.findOne(id, user);
     return {
       success: true,
       data,
@@ -200,10 +203,7 @@ export class StudentsController {
 
   // Get Student Academic History
   @Get(':id/academic-history')
-  @RequirePermissions(
-    PERMISSIONS.STUDENT_READ,
-    PERMISSIONS.STUDENT_ACADEMIC_RECORD_READ,
-  )
+  @RequirePermissions(PERMISSIONS.STUDENT_ACADEMIC_RECORD_UPDATE)
   async getAcademicHistory(@Param('id', ParseUUIDPipe) id: string) {
     const data = await this.studentsService.getAcademicHistory(id);
     return { success: true, data };

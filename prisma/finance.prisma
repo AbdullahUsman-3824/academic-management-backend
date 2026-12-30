@@ -114,6 +114,12 @@ model BatchFeePlan {
 
   status FeePlanStatus @default(DRAFT)
 
+  // Who last edited the draft and who put it into force (never the same
+  // person). Plain ids without a foreign key, so they outlive the account.
+  proposedById  String?   @map("proposed_by_id") @db.Uuid
+  activatedById String?   @map("activated_by_id") @db.Uuid
+  activatedAt   DateTime? @map("activated_at")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -260,6 +266,14 @@ model Scholarship {
   approvedById String?   @map("approved_by_id") @db.Uuid
   approvedAt   DateTime? @map("approved_at")
 
+  // A one-time (recurring = false) grant is spent on exactly this fee record.
+  appliedRecordId String? @map("applied_record_id") @db.Uuid
+
+  // Revoking an active grant takes two people: the first one is kept here.
+  revokeRequestedById String?   @map("revoke_requested_by_id") @db.Uuid
+  revokeRequestedAt   DateTime? @map("revoke_requested_at")
+  revokeReason        String?   @map("revoke_reason") @db.VarChar(500)
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -272,6 +286,7 @@ model Scholarship {
 
   @@index([studentId, status])
   @@index([status, recurring])
+  @@index([appliedRecordId])
   @@map("scholarships")
 }
 
@@ -306,6 +321,16 @@ model FeeVoucher {
   status VoucherStatus @default(ISSUED)
 
   blocked Boolean @default(false)
+
+  // Late fine for missing THIS due date that was already added to the fee.
+  // Only the days after it may be charged when the challan is reissued.
+  lateFineCharged Decimal @default(0) @map("late_fine_charged") @db.Decimal(12, 2)
+
+  // A fine reduction one person asked for and another has not approved yet.
+  waiverFineAmount    Decimal?  @map("waiver_fine_amount") @db.Decimal(12, 2)
+  waiverRequestedById String?   @map("waiver_requested_by_id") @db.Uuid
+  waiverRequestedAt   DateTime? @map("waiver_requested_at")
+  waiverReason        String?   @map("waiver_reason") @db.VarChar(500)
 
   reissuedFromId String? @map("reissued_from_id") @db.Uuid
 
@@ -349,9 +374,17 @@ model PaymentRecord {
 
   amount Decimal @db.Decimal(12, 2)
 
+  // Late fine this payment brings along; charged only once it is verified.
+  fineAmount Decimal @default(0) @map("fine_amount") @db.Decimal(12, 2)
+
   method PaymentMethod
 
   transactionRef String? @map("transaction_ref")
+  // Normalised transactionRef. Unique among waiting and verified payments by a
+  // partial index in the migration, so one bank transfer is credited once.
+  referenceKey   String? @map("reference_key") @db.VarChar(160)
+  // Sent by the client once per form, so a double click records one payment.
+  requestId      String? @unique @map("request_id") @db.Uuid
   bankName       String? @map("bank_name")
 
   attachmentUrl String? @map("attachment_url")
@@ -377,6 +410,10 @@ model PaymentRecord {
   reversedById   String?   @map("reversed_by_id") @db.Uuid
   reversalReason String?   @map("reversal_reason") @db.VarChar(500)
 
+  // Which installments the verified money went to: [{ installmentId, amount }].
+  // A reversal takes it back from exactly these.
+  allocations Json?
+
   remarks String? @db.VarChar(500)
 
   createdAt DateTime @default(now()) @map("created_at")
@@ -395,13 +432,16 @@ model PaymentRecord {
   @@index([voucherId])
   @@index([installmentId])
   @@index([status, paidAt])
+  @@index([reversedAt])
   @@index([transactionRef])
   @@map("payment_records")
 }
 
 // =====================================================
 // FINANCE AUDIT LOG
-// Append-only financial activity history
+// Append-only: a database trigger refuses every UPDATE and DELETE, and fills
+// actorName from the actor's username. actorId has no foreign key, because
+// deleting an account must not touch the history.
 // =====================================================
 
 model AuditLog {
@@ -423,8 +463,6 @@ model AuditLog {
   actorName String? @map("actor_name") @db.VarChar(150)
 
   createdAt DateTime @default(now()) @map("created_at")
-
-  actor User? @relation("FinanceAuditActor", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([entity, entityId])
   @@index([actorId])

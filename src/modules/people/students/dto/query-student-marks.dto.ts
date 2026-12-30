@@ -1,4 +1,4 @@
-import { IsOptional, IsUUID, IsString } from 'class-validator';
+import { IsOptional, IsUUID, IsString, MaxLength } from 'class-validator';
 
 export class QueryStudentMarksDto {
   @IsOptional()
@@ -6,6 +6,7 @@ export class QueryStudentMarksDto {
   courseId?: string;
 
   @IsOptional()
+  @MaxLength(100)
   @IsString()
   category?: string; // e.g., 'Midterm Exam', 'Quiz', etc.
 }
