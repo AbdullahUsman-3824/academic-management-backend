@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint, types and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec prisma generate
+      - run: pnpm exec eslint "{src,test}/**/*.ts"
+      - run: pnpm exec tsc --noEmit -p tsconfig.prod.json
+      - run: pnpm test
+
+  database:
+    name: Migrations, API and backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: academics
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      # Synthetic values for the throwaway database above.
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/academics
+      JWT_SECRET: ci-only-ci-only-ci-only-ci-only-ci-only
+      ADMIN_USERNAME: ci-admin
+      ADMIN_PASSWORD: ci-only-password
+      CORS_ORIGIN: http://localhost:5173
+      # Cloudflare's published test secret that always passes.
+      CLOUDFLARE_TURNSTILE_SECRET_KEY: 1x0000000000000000000000000000000AA
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install PostgreSQL client tools
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - run: pnpm run build
+      - name: Apply every migration to an empty database
+        run: pnpm db:migrate --yes
+      - name: Compare the migrations with the Prisma schema
+        run: |
+          pnpm exec prisma migrate diff --from-config-datasource --to-schema prisma --exit-code ||
+            echo "::warning::The migrations do not produce the database that prisma/*.prisma describes"
+      - run: pnpm exec prisma db seed
+      - run: pnpm run test:e2e
+      - name: Start the production build and check its health
+        run: |
+          NODE_ENV=production PORT=3000 node dist/src/main.js &
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors http://localhost:3000/health
+      - name: Back up and restore
+        run: |
+          pnpm db:backup backups/ci.dump
+          psql "$DATABASE_URL" -c 'CREATE DATABASE restored'
+          RESTORE_DATABASE_URL=${DATABASE_URL%/*}/restored pnpm db:restore backups/ci.dump
+
+  docker:
+    name: Docker image and compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      JWT_SECRET: ci-only-ci-only-ci-only-ci-only-ci-only
+      ADMIN_USERNAME: ci-admin
+      ADMIN_PASSWORD: ci-only-password
+      CLOUDFLARE_TURNSTILE_SECRET_KEY: 1x0000000000000000000000000000000AA
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose --profile app up --build --detach
+      - run: curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://localhost:3000/health
+      - if: failure()
+        run: docker compose --profile app logs

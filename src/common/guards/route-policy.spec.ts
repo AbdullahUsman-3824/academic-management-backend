@@ -84,6 +84,8 @@ const CONTROLLERS = [
 const PUBLIC_ALLOWLIST = new Set([
   'AuthController.login',
   'AppController.getHello',
+  // Says only whether the API and its database answer, for uptime monitors.
+  'AppController.getHealth',
   // Institution name/logo for the login screen and printed documents.
   'SystemSettingsController.institutionConfig',
 ]);

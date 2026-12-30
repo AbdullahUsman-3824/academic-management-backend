@@ -9,8 +9,14 @@ export class AppController {
   // Get Hello
   @Public()
   @Get()
-  @Public()
   getHello(): string {
     return this.appService.getHello();
+  }
+
+  // Get Health
+  @Public()
+  @Get('health')
+  getHealth() {
+    return this.appService.getHealth();
   }
 }
