@@ -50,6 +50,14 @@ export class VouchersController {
     return { success: true, data: result.data };
   }
 
+  // Preview The Challan Template With Sample Data
+  @RequirePermissions(PERMISSIONS.FEE_VOUCHER_READ)
+  @Get('template-preview')
+  async templatePreview(@Res() res: Response) {
+    const html = await this.service.templatePreviewHtml();
+    res.type('html').send(html);
+  }
+
   // Print Student Vouchers
   @RequirePermissions(PERMISSIONS.FEE_VOUCHER_PRINT)
   @Post('print-student')

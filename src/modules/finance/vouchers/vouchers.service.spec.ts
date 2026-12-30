@@ -395,6 +395,19 @@ describe('VouchersService fine waiver (M-02)', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
     }
   });
+
+  it('renders a sample challan for the template preview without storing or printing', async () => {
+    const { prisma, tx } = buildPrisma();
+    const html = await new VouchersService(prisma).templatePreviewHtml();
+
+    expect(html).toContain('Ayesha Khan');
+    expect(html).toContain('SAMPLE-0001');
+    expect(html).toContain('PK36-COLLEGE');
+    expect(html).toContain('Muhammadan Law College');
+    expect(html).not.toContain('<script>');
+    expect(tx.feeVoucher.create).not.toHaveBeenCalled();
+    expect(tx.feeVoucher.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('VouchersService concurrency', () => {

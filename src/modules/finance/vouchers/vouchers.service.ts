@@ -653,6 +653,50 @@ export class VouchersService {
     return renderChallanHtml(voucher.snapshotJson as unknown as ChallanSnapshot, await this.institutionSettings());
   }
 
+  // GET /finance/vouchers/template-preview
+  /**
+   * The challan form filled with sample values and the saved institution and
+   * bank settings. Nothing is stored, marked printed, or numbered.
+   */
+  async templatePreviewHtml(): Promise<string> {
+    const [settings, bank] = await Promise.all([
+      this.institutionSettings(),
+      loadPaymentAccount(this.prisma),
+    ]);
+    const issuedAt = new Date();
+    const dueDate = new Date(issuedAt.getTime() + 10 * 24 * 60 * 60 * 1000);
+    const sample: ChallanSnapshot = {
+      voucherNo: 'SAMPLE-0001',
+      issuedAt: issuedAt.toISOString(),
+      student: { name: 'Ayesha Khan', regNo: 'MLC-2026-001' },
+      batch: '2026',
+      session: 'Fall 2026',
+      semesterNumber: 1,
+      installment: { sequence: 1, dueDate: dueDate.toISOString() },
+      components: [
+        { name: 'Semester Fee', amount: '23000' },
+        { name: 'Examination Fee', amount: '2000' },
+      ],
+      amountDue: '25000.00',
+      fineAmount: '0.00',
+      totalAmount: '25000.00',
+      bank,
+      fatherName: 'Muhammad Khan',
+      mobile: '0300-0000000',
+      section: 'A',
+      sessionRange: '2026-2030',
+      dueDate: dueDate.toISOString(),
+      accountNumber: bank.iban ?? '',
+      lines: [
+        { label: 'Semester Fee', amount: '23000.00' },
+        { label: 'Examination Fee', amount: '2000.00' },
+        { label: 'Fine', amount: '' },
+        { label: 'Arrears (any)', amount: '' },
+      ],
+    };
+    return renderChallanHtml(sample, settings, { autoPrint: false });
+  }
+
   // GET /finance/vouchers/classes
   /**
    * One row per batch + section: class size, what is still owed, and how many
