@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './jwt.strategy';
 
@@ -28,6 +28,7 @@ function build(
     ),
   };
   const jwt = { sign: jest.fn(() => 'token') };
+  const turnstile = { verify: jest.fn().mockResolvedValue(undefined) };
   const service = new AuthService(
     users as never,
     jwt as never,
@@ -40,8 +41,9 @@ function build(
       isStudentPassword: (password: string) =>
         Promise.resolve(password === 'default-password'),
     } as never,
+    turnstile as never,
   );
-  return { service, prisma, users, jwt };
+  return { service, prisma, users, jwt, turnstile };
 }
 
 describe('AuthService.login', () => {
@@ -68,6 +70,17 @@ describe('AuthService.login', () => {
     expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
       users.verifyPassword.mock.invocationCallOrder[0],
     );
+  });
+
+  it('looks at nothing before the Turnstile check passes', async () => {
+    const { service, prisma, users, turnstile } = build();
+    turnstile.verify.mockRejectedValue(new ForbiddenException());
+    await expect(
+      service.login({ ...login, turnstileToken: 'bad' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(turnstile.verify).toHaveBeenCalledWith('bad');
+    expect(users.findByUsername).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 
   it('puts the session version in the token', async () => {

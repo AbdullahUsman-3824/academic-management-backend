@@ -7,6 +7,7 @@ import { UserModule } from '../user/user.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './jwt.strategy';
+import { TurnstileService } from './turnstile.service';
 import { requireJwtSecret } from '../../common/security/jwt-secret';
 import { SystemSettingsModule } from '../system-settings/system-settings.module';
 
@@ -28,7 +29,7 @@ import { SystemSettingsModule } from '../system-settings/system-settings.module'
       },
     }),
   ],
-  providers: [AuthService, JwtStrategy],
+  providers: [AuthService, JwtStrategy, TurnstileService],
   controllers: [AuthController],
   exports: [AuthService, JwtModule],
 })

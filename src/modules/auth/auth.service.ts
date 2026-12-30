@@ -12,6 +12,7 @@ import { UpdatePasswordDto } from './dto/update-password.dto';
 import { ROLES } from '../../common/constants/roles';
 import { USER_STATUS } from '../../common/constants/user-status';
 import { LoginThrottle } from './login-throttle';
+import { TurnstileService } from './turnstile.service';
 import { auditEntry } from '../finance/common/audit.util';
 import { SystemSettingsService } from '../system-settings/system-settings.service';
 import { SETTING_KEYS } from '../system-settings/settings.registry';
@@ -29,6 +30,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly roleService: RoleService,
     private readonly systemSettings: SystemSettingsService,
+    private readonly turnstile: TurnstileService,
   ) {}
 
   // ==========================================
@@ -41,6 +43,8 @@ export class AuthService {
    * locked or inactive account all take as long and answer alike.
    */
   async login(dto: LoginDto, address = 'unknown'): Promise<LoginResult> {
+    // Before anything is counted, so bots cannot lock accounts or a network.
+    await this.turnstile.verify(dto.turnstileToken);
     this.throttle.reserve(address);
     const userWithHash = await this.userService.findByUsername(dto.username);
     const allowed =

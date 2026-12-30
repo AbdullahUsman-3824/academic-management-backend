@@ -1,4 +1,10 @@
-import { IsNotEmpty, IsString, MinLength, MaxLength } from 'class-validator';
+import {
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MinLength,
+  MaxLength,
+} from 'class-validator';
 
 export class LoginDto {
   @IsString()
@@ -11,4 +17,10 @@ export class LoginDto {
   @MinLength(6)
   @MaxLength(128)
   password!: string;
+
+  // Optional here because the check is off without a Turnstile secret.
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  turnstileToken?: string;
 }
